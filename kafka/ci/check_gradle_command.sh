@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 檢查 kafka-loop 的 command 參數只包含 Gradle 指令，避免手滑或亂打。
+# 檢查 workflow 組出來的指令只包含 Gradle 指令，避免手滑或亂打。
 # 允許：./gradlew 開頭，後面是 task、--tests <pattern>、-x <task>、-Pkey=value、少數常用 flag。
 # 用法: check_gradle_command.sh "<command>"
 # 注意：這擋不了 fork 裡的 build script 本身，只是限制輸入的格式。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把一台 VM（Fedora）設成「一次性容器 runner」的機器（kafka-loop、kafka-full 用）：
+# 把一台 VM（Fedora）設成「一次性容器 runner」的機器（kafka-full 用）：
 # 每個 job 在一個新的 runner 容器裡跑，跑完容器就刪掉。手動跑，或貼到開 VM 時的 user data（cloud-init）都可以：
 #   curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
 #     | bash -s -- --labels kafka --slots 4 --cpus 3

@@ -155,7 +155,7 @@ mkdir -p "$GRADLE_USER_HOME"
 # ==========================================
 # 4.1 把 -t 的測試名稱解析成 gradle 指令
 # ==========================================
-# 作法和 .github/workflows/kafka-loop.yml 的 Resolve command 相同，只是改成找本機的專案目錄
+# 從測試名稱找出 module 和 Gradle 指令，找的是本機的專案目錄
 if [ "${#TESTS[@]}" -gt 0 ]; then
     mapfile -t TEST_FILES < <(cd "$PROJECT_DIR" && find . \( -name build -o -name .git -o -name .gradle -o -name results \) -prune \
         -o -type f -path '*/src/test/*' \( -name '*.java' -o -name '*.scala' \) -print | sed 's|^\./||' | sort)

@@ -1,19 +1,20 @@
 # Self-hosted runner（社群 VM）
 
-`kafka-loop`、`kafka-full`、`kafka-e2e` 的測試都跑在社群 VM 上（只有 kafka-loop 裡解析輸入和彙整結果這兩個幾秒鐘的 job 用 GitHub 的機器）。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
+`kafka-full` 和 `kafka-e2e` 都跑在社群 VM 上。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
 
-runner 有兩種形式：kafka-loop、kafka-full 用「一次性容器」，kafka-e2e 的 runner 直接裝在 host 上。
+同一組測試反覆跑很多次、看穩不穩定，用本機的 `kafka/local/test-kafka.sh`（`-p`、`-r`、`-t`），不經過 workflow。
+
+runner 有兩種形式：kafka-full 用「一次性容器」，kafka-e2e 的 runner 直接裝在 host 上。
 
 | workflow   | runs-on 的 label | 每台位置數 | runner 的形式 | 說明 |
 |------------|------------------|------------|---------------|------|
-| kafka-loop | `kafka`          | 多個       | 一次性容器    | 一個位置同時跑一個 job，要平行幾個就開幾個位置；每個位置用 `--cpus` 限制 CPU |
 | kafka-full | `kafka-full`     | **一個**   | 一次性容器    | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器；不要設 `--cpus`、`--memory` |
 | kafka-e2e  | `kafka-e2e`      | **一個**   | 裝在 host 上  | e2e 會吃滿整台機器，同時只能跑一個；要用 host 上的 podman 起一堆容器，所以不能放進容器 |
 
-VM 照用途命名（`kafka-e2e-1`、`kafka-full-1`、`kafka-loop-1`），runner 的名字會跟著 hostname。
+VM 照用途命名（`kafka-e2e-1`、`kafka-full-1`），runner 的名字會跟著 hostname。
 kafka-full 和 kafka-e2e 都要吃滿整台機器，放在不同的機器上。
 
-## 一次性容器（kafka-loop、kafka-full）
+## 一次性容器（kafka-full）
 
 workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 隔離和清理由 runner 負責，做法跟 GitHub 的機器一樣是「每個 job 一個全新的環境」：
@@ -23,7 +24,7 @@ workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 - job 結束（成功、失敗、被取消都一樣）runner 就退出，容器整個刪掉；job 留下的 process、Gradle daemon、檔案都不會留到下一個 job。
   systemd（`clip-runner@<N>`）接著再起一個新的。
 - 容器不掛 host 的任何目錄，所以沒有共用的 Gradle cache，每個 job 都會重新下載 JDK 和相依套件（幾分鐘）。
-- 一台機器同時跑幾個 job 由「位置數」（`--slots`）決定。
+- 一台機器同時跑幾個 job 由「位置數」（`--slots`）決定；kafka-full 一台一個。
 
 **同一個 label 底下不能混用兩種形式**：workflow 分不出來，job 排到裝在 host 上的 runner 就沒有隔離了。
 
@@ -48,7 +49,7 @@ workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 
 安裝用的 script 都會裝好，這裡只是列出來：
 
-- loop、full（一次性容器）：host 上只要 podman（rootless）、jq、curl。
+- full（一次性容器）：host 上只要 podman（rootless）、jq、curl。
   JDK 由 workflow 的 `actions/setup-java` 裝在容器裡，其他工具在映像檔裡（`runner/Dockerfile`）。
 - e2e：git、python3、zip、podman（rootless 即可），加上 host 上的 JDK（含 `javac`），因為 build 是在 host 上跑 `./gradlew`。
   - 新版 Kafka 的 ducker-ak 會自動偵測 docker 或 podman，trunk 用 podman 就能跑。
@@ -106,7 +107,7 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
   或改起始的模式：`systemctl --user edit specula-rc@<target>`，加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
 - 在 VM 上看狀態：`systemctl --user list-units 'specula-rc@*'`、`tmux -L specula-<target> attach`（Ctrl-b d 離開，不要按 Ctrl-C）。
 
-## 安裝：一次性容器（kafka-loop、kafka-full）
+## 安裝：一次性容器（kafka-full）
 
 ### 1. token（每台 VM 都要放一份）
 
@@ -134,16 +135,12 @@ mkdir -p ~/.config/clip-runner && chmod 700 ~/.config/clip-runner
 user data 會用 root 執行，裝給 `fedora` 這個帳號（`--user` 可以改）。先裝再放 token 也可以，runner 會每 10 秒重試。
 
 ```bash
-# kafka-loop：例如 32 核的機器開 10 個位置，每個 3 顆 CPU
-curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
-  | bash -s -- --labels kafka --slots 10 --cpus 3
-
-# kafka-full：一個位置，不限制
+# kafka-full：一個位置，不限制 CPU 和記憶體
 curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
   | bash -s -- --labels kafka-full
 ```
 
-重跑會用新的參數蓋掉舊設定（改位置數、label 都用這個）。
+重跑會用新的參數蓋掉舊設定。要在一台機器上切出多個位置時用 `--slots N --cpus N --memory N`。
 
 映像檔第一次推上去之後，要到 org 的 Packages -> `clip-runner` -> Package settings 把它改成 public，VM 才拉得到。
 目前只建 x64 的映像檔。

@@ -1,6 +1,5 @@
 # 完整跑一次 Kafka 的 JUnit 測試，失敗的測試會重跑（跟官方 CI 一樣用 Gradle 的 test-retry）。
 # 只跑在社群 VM 上：GitHub 的機器只有 4 核，整個 suite 要跑好幾個小時。
-# 跟 kafka-loop 的差別：loop 是同一組測試跑很多次量失敗率；full 是全部跑一次，分出「真的失敗」和「重跑才過的 flaky」。
 # 整個 job 吃滿一台機器，靠 Gradle 的 maxParallelForks 平行，所以排在只有一個 runner 的 kafka-full 機器上。
 # workflow 只管「跑什麼」：裝 JDK、抓 kafka、跑 ./gradlew。隔離和清理由 runner 負責
 # （社群 VM 上每個 job 都在一個用完就丟的 runner 容器裡跑）。
