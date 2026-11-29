@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把一台 VM（Fedora）設成「一次性容器 runner」的機器（kafka-junit 用）：
+# 把一台 VM（Fedora，或 Ubuntu 24.04 以上）設成「一次性容器 runner」的機器（kafka-junit 用）：
 # 每個 job 在一個新的 runner 容器裡跑，跑完容器就刪掉。手動跑，或貼到開 VM 時的 user data（cloud-init）都可以：
 #   curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
 #     | bash -s -- --labels kafka --slots 4 --cpus 3
@@ -55,7 +55,19 @@ fi
 home=$(getent passwd "$user" | cut -d: -f6)
 [ -n "$home" ] || { echo "找不到使用者 $user" >&2; exit 1; }
 
-as_root dnf install -y -q podman jq curl </dev/null
+# host 上只需要 podman、jq、curl，測試環境全在容器裡，所以 Fedora 和 Ubuntu（24.04 以上）都能用
+if command -v dnf >/dev/null; then
+  as_root dnf install -y -q podman jq curl </dev/null
+elif command -v apt-get >/dev/null; then
+  as_root apt-get update -qq </dev/null
+  # uidmap、slirp4netns、fuse-overlayfs 是 rootless podman 需要的，Ubuntu 不一定會一起裝
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman jq curl uidmap slirp4netns fuse-overlayfs </dev/null
+else
+  echo "不支援的發行版：需要 dnf 或 apt-get" >&2; exit 1
+fi
+# run.sh 用到 --pull=newer，podman 4 以上才有（Ubuntu 22.04 的 3.4 不行）
+pv=$(podman --version | sed -n 's/.* \([0-9]*\)\..*/\1/p')
+[ "${pv:-0}" -ge 4 ] || { echo "podman 太舊（$(podman --version)），需要 4 以上" >&2; exit 1; }
 # 讓這個帳號的 systemd 在沒人登入時也跑著（rootless podman 和 user unit 都需要）
 as_root loginctl enable-linger "$user"
 for _ in $(seq 30); do [ -S "/run/user/$(id -u "$user")/bus" ] && break; sleep 1; done
