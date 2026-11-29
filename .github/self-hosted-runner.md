@@ -7,7 +7,6 @@
 | kafka-loop | `kafka`          | 多個           | 一個 runner 跑一個容器，要平行幾個就註冊幾個 |
 | kafka-full | `kafka-full`     | **一個**       | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
 | kafka-e2e  | `kafka-e2e`      | **一個**       | e2e 會吃滿整台機器，同時只能跑一個 |
-| specula    | `specula`        | **一個**       | Specula（TLA+）跑 Kafka，TLC 吃滿整台機器，一跑可能一兩天；用專屬的機器。`specula-resend` 也用這台 |
 
 一個 runner 同時只跑一個 job，所以「一台機器同時跑幾個 job」由那台註冊幾個 runner 決定。
 job 被取消時 runner 只會殺掉 podman 這個 client，container 會繼續跑、佔著 Gradle cache 的鎖。
@@ -45,43 +44,25 @@ gh api -X POST repos/opensource4you/clip/actions/runners/<ID>/labels -f 'labels[
   - 新版 Kafka 的 ducker-ak 會自動偵測 docker 或 podman，trunk 用 podman 就能跑。
     較舊的分支可能只支援 docker。
   - Host 上的 JDK 版本決定能 build 哪些分支，例如 JDK 25 可以 build trunk，但舊分支的 Gradle 可能不支援。
-- specula 需要 host 上的 JDK、Maven、uv、pip（Fedora：`sudo dnf install -y python3-pip uv maven java-25-openjdk-devel`）。
   Claude Code 第一次跑時會自動裝到 `~/.local/bin`。
 
 ## specula
 
-結果可能是還沒公開的漏洞，所以 Claude 的輸出只寫進 VM 上的檔案，
-結果用 Slack 私訊給觸發的人（`specula-bot`，只有 `chat:write`、`files:write`、`im:write`），不上傳 artifact。
-public 的 summary 只有狀態、輪數、花費和時間。
+Specula（TLA+）找 Kafka 的 bug：https://github.com/chia7712/Specula/tree/kafka 。它本身就是 Claude Code 的技能，
+所以不經過 GitHub Actions，也不是 runner：在一台專用的 VM 上開著 `claude remote-control`，
+從 claude.ai/code 進對應 target 的 session 打字。Claude 在 VM 上執行，TLC 用的是 VM 的 CPU 和記憶體；
+瀏覽器關掉也會繼續跑，結果在對話裡和 VM 的 `~/specula-work/<target>/.specula-output/`。
 
-- Secrets 放在 environment `specula`（只有 `main` 能用）：
-  `ANTHROPIC_API_KEY`、`SLACK_BOT_TOKEN`、`SPECULA_SLACK_USERS`（`{"github 帳號": "Slack member ID"}`）。
-  `SPECULA_SLACK_USERS` 也是名單：不在裡面的人觸發，或 member ID 開不了私訊，job 一開始就失敗，不會花錢。
-- 結果沒送到（例如 member ID 設錯），修好 secret 後跑 `specula-resend`：不跑 Claude，重送這個 target 最近一次的結果。
-- `phase` 是「從哪個 phase 開始」：`code-analysis` 只跑它自己；其他的會從選的 phase 一路跑到 bug-classification
-  （順序：spec-generation、harness-generation、validation-workflow、bug-confirmation、bug-classification）。
-  平常一個 target 跑兩次：先選 `code-analysis`，看完 `modeling-brief.md` 覺得值得做，再選 `spec-generation`。
-  每個 phase 是一次獨立的 Claude session（`max_turns` 是每個 phase 的上限）；任何一個沒成功、或沒寫出該有的檔案，
-  就停下來私訊是哪個 phase 停的、哪些沒跑。之後選停下來的那個 phase 就能接著跑完。
-- 私訊附 Claude 的報告和這個 phase 需要人看的檔案（code-analysis：`modeling-brief.md`；validation-workflow：`bug-report.md`；
-  bug-confirmation：`confirmed-bugs.md`；bug-classification：`confirmed-bugs.md`、`bug-severity.md`、`summary.md`）。
-  一次跑好幾個 phase 時只在最後私訊一次：最後跑的 phase 的報告和附件，加上每個 phase 的狀態和花費。
-  下一個 phase 讀的是 VM 上的工作目錄，不是這些附件。
-  表單勾 `full_results` 才另外附整個 `specula-output` 的 tar.gz。
-- 每個 target 的工作目錄在 `~/specula-work/<target>`，phase 之間接著用；表單勾 `reset` 才會從頭開始。
-  每次 Claude 的完整 log 在 `~/specula-work/<target>/.specula-output/runs/`。
+- 用的是登入帳號的訂閱額度（不是 API key），會受額度上限限制；只有登入的人能用。
+- 結果可能是還沒公開的漏洞。session 是私人的，但連線期間對話紀錄會存在 Anthropic 的伺服器上（在登入的帳號底下）。
+- 這台 VM 上有登入狀態，不要註冊成 runner，也不要拿來跑別人的 PR。
+- TLC 吃滿整台機器（目前用 d1.4xlarge：32 核、64GB），五個 target 的 session 可以都開著，但同時只讓一個在跑。
+- 一個 target 一個工作目錄（`.specula-output/` 一個目錄只放得下一個 target），所以一個 target 一個 session。
+  target 就是 Specula repo 裡 `guidance/<target>.md` 的檔名；要加新的，先用 `writing-modeling-guidance` 這個技能寫出 guidance 檔。
 
-### 不經過 GitHub Actions：在專用 VM 上用 Remote Control
+### 設定
 
-Specula 本身就是 Claude Code 的指令，所以也可以不用 workflow：在一台專用的 VM 上開著 `claude remote-control`，
-從 claude.ai/code 進那個 session 打字（例如「讀 guidance/kafka-share-groups.md，跑 /code-analysis，做完就停」）。
-Claude 在 VM 上執行，TLC 用的是 VM 的 CPU 和記憶體；瀏覽器關掉也會繼續跑，結果在對話裡和 VM 的 `.specula-output/`。
-
-跟 workflow 的差別：用的是登入帳號的訂閱額度（不是 API key，會受額度上限限制）、只有登入的人能用、
-沒有 Slack 通知和花費統計、不會自動一個 phase 接一個（要自己說「一路跑到 bug-classification」）。
-這台 VM 上有登入狀態，不要再註冊成 runner 或拿來跑別人的 PR。
-
-設定（`setup-vm.sh` 會裝工具、放 systemd unit、準備 target 的工作目錄；可以重跑，多個 target 就多給幾個名字）：
+`setup-vm.sh` 會裝工具、放 systemd unit、準備 target 的工作目錄；可以重跑，多個 target 就多給幾個名字：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/specula/setup-vm.sh | bash -s -- kafka-share-groups
@@ -99,15 +80,22 @@ cd ~/specula-work/$T && claude remote-control --name specula-$T
 systemctl --user enable --now specula-rc@$T
 ```
 
-之後 claude.ai/code 的 session 清單裡會有 `specula-<target>`（電腦圖示，線上時有綠點）。
+之後 claude.ai/code 的 session 清單裡會有這個 target 的 session（電腦圖示）。名字不對的話，進去問 `pwd` 再在網頁上改名。
+
+### 使用
+
+進 target 的 session，例如：
+
+> 讀 guidance/kafka-share-groups.md，跑 /code-analysis，做完就停，不要接著跑下一個 phase。這台 VM 一次只跑一個 TLC。不要 commit、push 或建立 branch，也不要用 sudo。
+
+phase 的順序：code-analysis、spec-generation、harness-generation、validation-workflow、bug-confirmation、bug-classification。
+平常先跑 code-analysis，看完 `modeling-brief.md` 覺得值得做，再在同一個 session 說從 spec-generation 一路跑到 bug-classification。
 
 - TLC 一次要跑 30 分鐘以上，unit 已經把 shell 指令的時間上限調高；只設環境變數有時不會生效，
   同樣的值也寫進 VM 的 `~/.claude/settings.json`：`{"env":{"BASH_DEFAULT_TIMEOUT_MS":"1800000","BASH_MAX_TIMEOUT_MS":"10800000"}}`
-- 預設每個指令都會先問過你才執行。要改起始的權限模式：`systemctl --user edit specula-rc@<target>`，
-  加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
-- workflow 會額外交代 Claude 的規則（一次只跑一個 TLC、heap 和 worker 數、不要 commit/push、不要用 sudo）在這裡不會自動帶上，
-  需要的話在第一句話裡講。
-- 連線期間對話紀錄會存在 Anthropic 的伺服器上（在登入的帳號底下，不是公開的）。
+- 預設每個指令都會先問過你才執行，長任務會停下來等。可以在網頁上切換權限模式，
+  或改起始的模式：`systemctl --user edit specula-rc@<target>`，加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
+- 在 VM 上看狀態：`systemctl --user list-units 'specula-rc@*'`、`tmux -L specula-<target> attach`（Ctrl-b d 離開，不要按 Ctrl-C）。
 
 ## 安裝
 
