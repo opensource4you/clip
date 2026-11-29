@@ -155,14 +155,23 @@ podman ps
 
 ## 安裝：裝在 host 上的 runner（kafka-e2e）
 
-工具、JDK、runner 一次裝好；一台一個 runner，名字用 VM 的 hostname：
+工具、JDK、runner 一次裝好；一台一個 runner，名字用 VM 的 hostname。
+跟 kafka-junit 一樣註冊在 org 的 runner group `clip`，所有 runner 都在同一頁管理：
 
 ```bash
-# 在自己電腦上拿註冊 token（1 小時內有效，可以重複用在好幾台）
-gh api -X POST repos/opensource4you/clip/actions/runners/registration-token -q .token
+# 註冊 token 從 org 的 Settings -> Actions -> Runners -> New runner -> New self-hosted runner 頁面拿
+#（頁面上 ./config.sh --token 後面那串；1 小時內有效，可以重複用在好幾台）
 # 在 VM 上
 curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-host-runner.sh \
-  | bash -s -- --labels kafka-e2e --token <token>
+  | bash -s -- --labels kafka-e2e --url https://github.com/opensource4you --group clip --token <token>
+```
+
+要把已經註冊的 runner 換地方（例如從 repo 搬到 org），先在 runner 的目錄移除再重裝：
+
+```bash
+cd ~/actions-runner-kafka-e2e
+sudo ./svc.sh stop && sudo ./svc.sh uninstall
+./config.sh remove --token <移除用的 token>   # runner 頁面上那台的 ... -> Remove 會給
 ```
 
 ## 狀態和結果在哪看

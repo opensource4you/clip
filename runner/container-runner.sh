@@ -59,7 +59,8 @@ echo "runner $name (id $runner_id), labels: $LABELS"
 # podman 預設每個容器最多 2048 個 process/thread，Gradle 加上多個測試 fork 會超過
 # （pthread_create failed (EAGAIN)），所以把上限拿掉。
 # RUNNER_JITCONFIG 在交給 runner 前先從環境變數拿掉，job 裡印 env 才不會把它印到公開的 log。
-podman run --rm --replace --name "clip-runner-$slot" --pull=newer \
+# --log-driver=none：輸出已經由這支 script 的 stdout 進 journal，不關掉的話 podman 會再記一次
+podman run --rm --replace --name "clip-runner-$slot" --pull=newer --log-driver=none \
   --pids-limit=-1 --ulimit nproc=16384:16384 --ulimit nofile=65536:65536 \
   "${limits[@]}" \
   -e RUNNER_JITCONFIG \

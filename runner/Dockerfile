@@ -9,3 +9,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 zip \
     && rm -rf /var/lib/apt/lists/*
 USER runner
+# 官方映像檔沒有設 locale，JVM 會用 US-ASCII：javac 讀不了原始碼裡的非 ASCII 字元，
+# 測試裡的非 ASCII 字串也會變成 ??（DumpLogSegmentsTest 因此失敗）
+ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
