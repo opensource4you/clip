@@ -2,6 +2,8 @@
 # 只跑在社群 VM 上：GitHub 的機器只有 4 核，整個 suite 要跑好幾個小時。
 # 跟 kafka-loop 的差別：loop 是同一組測試跑很多次量失敗率；full 是全部跑一次，分出「真的失敗」和「重跑才過的 flaky」。
 # 整個 job 吃滿一台機器，靠 Gradle 的 maxParallelForks 平行，所以排在只有一個 runner 的 kafka-full 機器上。
+# workflow 只管「跑什麼」：裝 JDK、抓 kafka、跑 ./gradlew。隔離和清理由 runner 負責
+# （社群 VM 上每個 job 都在一個用完就丟的 runner 容器裡跑）。
 # 觸發：Actions -> kafka-full -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # Runner 設定見 .github/self-hosted-runner.md
 
@@ -28,10 +30,10 @@ on:
         options: ["0", "1", "2", "3"]
         default: "1"
       jdk:
-        description: eclipse-temurin 映像檔 tag
+        description: JDK 版本（Temurin）
         type: choice
-        options: [17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
-        default: 17-jdk-jammy
+        options: ["17", "21", "25"]
+        default: "17"
       flaky:
         description: 只跑標了 @Flaky 的測試（官方 CI 的 flaky job）；不勾就跟一般 ./gradlew test 一樣跳過它們
         type: boolean
@@ -50,8 +52,7 @@ jobs:
       SUITE: ${{ inputs.suite }}
       RETRIES: ${{ inputs.retries }}
       FLAKY: ${{ inputs.flaky }}
-      IMAGE: docker.io/library/eclipse-temurin:${{ inputs.jdk }}
-      GRADLE_CACHE_DIR: ${{ github.workspace }}/../.gradle-cache/full-${{ inputs.jdk }}
+      JDK: ${{ inputs.jdk }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,6 +77,11 @@ jobs:
           echo "TASKS=$tasks" >> "$GITHUB_ENV"
           echo "runner: $RUNNER_NAME"
 
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.jdk }}
+
       - name: Fetch kafka
         run: |
           rm -rf kafka out && mkdir -p kafka out
@@ -88,13 +94,6 @@ jobs:
           # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
-          # Kafka 的 repo 沒附 gradle-wrapper.jar，gradlew 會用 curl 下載；
-          # 但有些 eclipse-temurin 映像檔（例如 25-jdk-jammy）沒有 curl，所以先在 host 上抓好
-          jar=gradle/wrapper/gradle-wrapper.jar
-          if [ ! -e "$jar" ]; then
-            url=$(grep -oE 'https://[^"[:space:]]+/gradle-wrapper\.jar' gradlew | head -1 || true)
-            if [ -n "$url" ]; then curl -fsSL --retry 3 -o "$jar" "$url"; fi
-          fi
 
       - name: Run tests
         id: tests
@@ -107,43 +106,18 @@ jobs:
           (( forks > $(nproc) )) && forks=$(nproc)
           (( forks < 1 )) && forks=1
           echo "cpu $(nproc), mem ${mem_gb}G -> maxParallelForks=$forks"
-          export FORKS=$forks
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
           EXTRA=""
           [[ "$FLAKY" == "true" ]] && EXTRA="-Pkafka.test.run.flaky=true"
-          export EXTRA
-          mkdir -p "$GRADLE_CACHE_DIR"
-          podman pull -q "$IMAGE"
-          # job 被取消時 runner 只殺掉 podman 這個 client，container 會繼續跑、一直佔著 Gradle cache 的鎖，
-          # 下一次就會 "Timeout waiting to lock journal cache"。所以 container 取固定名字，跑之前先清掉上次留下的
-          # 每個 runner 一次只跑一個 job，用 runner 名稱當 container 名字，清掉的只會是這個 runner 自己留下的
-          CONTAINER="kafka-full-$(printf '%s' "$RUNNER_NAME" | tr -c 'A-Za-z0-9_.-' '-')"
-          echo "CONTAINER=$CONTAINER" >> "$GITHUB_ENV"
-          podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
-          # 舊版 workflow 留下的 container 沒有名字，用「掛了同一個 Gradle cache」來找
-          bash clip/kafka/ci/remove_cache_containers.sh podman "$GRADLE_CACHE_DIR"
-          # podman 預設每個容器最多 2048 個 process/thread，Gradle 加上多個測試 fork 會超過，
-          # 出現 pthread_create failed (EAGAIN)，所以把上限拿掉（跟 kafka/local/test_kafka.sh 一樣）
-          # 用一般使用者跑，不要用 root：root 可以無視檔案權限，會讓改權限再看會不會失敗的測試誤判。
-          # --userns=keep-id 讓容器裡的使用者跟 host 上的 runner 同一個 uid，掛進去的目錄才寫得了。
-          podman run --rm --name "$CONTAINER" --pids-limit=-1 --ulimit nproc=16384:16384 --ulimit nofile=65536:65536 \
-            --userns=keep-id -e HOME=/tmp -e GRADLE_USER_HOME=/gradle-home \
-            -e TASKS -e RETRIES -e FORKS -e EXTRA \
-            -v "$PWD/kafka:/tmp/kafka:z" \
-            -v "$GRADLE_CACHE_DIR:/gradle-home:z" \
-            "$IMAGE" \
-            bash -c 'set -f; read -ra tasks <<< "$TASKS"; read -ra extra <<< "$EXTRA"; cd /tmp/kafka && chmod +x ./gradlew && \
-              ./gradlew --continue \
-                -PmaxParallelForks="$FORKS" \
-                -PmaxTestRetries="$RETRIES" -PmaxTestRetryFailures=10 \
-                -x spotbugsMain -x spotbugsTest \
-                "${extra[@]}" "${tasks[@]}"' 2>&1 | tee out/gradle.log
-
-      - name: Stop container
-        if: always()
-        run: |
-          [ -z "${CONTAINER:-}" ] || podman rm -f "$CONTAINER" >/dev/null 2>&1 || true
-          bash clip/kafka/ci/remove_cache_containers.sh podman "$GRADLE_CACHE_DIR"
+          set -f
+          read -ra tasks <<< "$TASKS"
+          read -ra extra <<< "$EXTRA"
+          cd kafka
+          ./gradlew --continue \
+            -PmaxParallelForks="$forks" \
+            -PmaxTestRetries="$RETRIES" -PmaxTestRetryFailures=10 \
+            -x spotbugsMain -x spotbugsTest \
+            "${extra[@]}" "${tasks[@]}" 2>&1 | tee ../out/gradle.log
 
       - name: Summary
         if: always()
@@ -152,7 +126,7 @@ jobs:
             echo "## kafka-full: \`${ACCOUNT}/${REVISION}\`"
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
-            echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${IMAGE##*:}\`"
+            echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${JDK}\`"
             [[ "$FLAKY" == "true" ]] && echo "- 只跑 \`@Flaky\` 的測試（\`-Pkafka.test.run.flaky=true\`）"
             echo "- result: **${{ steps.tests.outcome }}**"
             python3 clip/kafka/ci/junit_failures.py kafka --summary

@@ -5,7 +5,6 @@
 | 檔案 | 用途 |
 |---|---|
 | `check_gradle_command.sh` | 檢查 workflow 輸入的 Gradle 指令只含 task、`--tests`、`-P`、少數 flag |
-| `remove_cache_containers.sh` | 清掉掛著同一個 Gradle cache 的殘留 container，避免 cache lock 卡住 |
 | `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
 | `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY` |
 

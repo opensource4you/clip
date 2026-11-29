@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# 在 VM 上跑「一個」一次性的 runner：
+#   1. 跟 GitHub 要一份只能用一次的 runner 設定（just-in-time config）
+#   2. 起一個新的容器，裡面的 runner 接一個 job
+#   3. job 結束 runner 就自己退出，容器跟著刪掉，job 留下的 process 和檔案都不會留在 VM 上
+# 跑完就結束，由 systemd（clip-runner@.service）再叫起下一個。
+# 設定放在 ~/.config/clip-runner/：env（setup-container-runner.sh 寫的）和 token（能建立 runner 的 GitHub token）。
+# setup-container-runner.sh 會把這支裝成 ~/.local/share/clip-runner/run.sh。用法: run.sh <slot>
+set -euo pipefail
+
+slot=${1:?usage: run.sh <slot>}
+conf=${CLIP_RUNNER_CONF:-$HOME/.config/clip-runner}
+
+SCOPE=repos/opensource4you/clip
+IMAGE=ghcr.io/opensource4you/clip-runner:latest
+RUNNER_GROUP_ID=1
+LABELS=""
+CPUS=""
+MEMORY=""
+# shellcheck source=/dev/null
+. "$conf/env"
+[ -n "$LABELS" ] || { echo "LABELS 沒設定（$conf/env）" >&2; exit 1; }
+[ -s "$conf/token" ] || { echo "找不到 token（$conf/token）" >&2; exit 1; }
+
+case "$(uname -m)" in
+  x86_64)  arch=X64 ;;
+  aarch64) arch=ARM64 ;;
+  *) echo "不支援的架構：$(uname -m)" >&2; exit 1 ;;
+esac
+
+api() {
+  curl -fsS --retry 3 -X "$1" \
+    -H "Authorization: Bearer $(<"$conf/token")" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    "https://api.github.com/$SCOPE/actions/runners$2" "${@:3}"
+}
+
+# 名字不能跟還沒被 GitHub 清掉的 runner 重複，所以帶上時間
+name="$(hostname -s)-$slot-$(date +%s)"
+body=$(jq -n --arg name "$name" --arg arch "$arch" --arg labels "$LABELS" --argjson group "$RUNNER_GROUP_ID" \
+  '{name: $name, runner_group_id: $group, work_folder: "_work",
+    labels: (["self-hosted", "linux", $arch] + ($labels | split(",") | map(select(. != ""))))}')
+resp=$(api POST /generate-jitconfig -d "$body")
+runner_id=$(jq -r .runner.id <<< "$resp")
+RUNNER_JITCONFIG=$(jq -r .encoded_jit_config <<< "$resp")
+export RUNNER_JITCONFIG
+
+# 接過 job 的 runner GitHub 會自己移除；沒接到 job 就被停掉的（例如 systemctl stop）要自己刪，不然會留一個 offline 的
+cleanup() { api DELETE "/$runner_id" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+limits=()
+[ -z "$CPUS" ] || limits+=(--cpus "$CPUS")
+[ -z "$MEMORY" ] || limits+=(--memory "$MEMORY")
+
+echo "runner $name (id $runner_id), labels: $LABELS"
+# 不掛任何 host 的目錄，也不給 --privileged：容器裡碰不到 VM 上的東西。
+# podman 預設每個容器最多 2048 個 process/thread，Gradle 加上多個測試 fork 會超過
+# （pthread_create failed (EAGAIN)），所以把上限拿掉。
+# RUNNER_JITCONFIG 在交給 runner 前先從環境變數拿掉，job 裡印 env 才不會把它印到公開的 log。
+podman run --rm --replace --name "clip-runner-$slot" --pull=newer \
+  --pids-limit=-1 --ulimit nproc=16384:16384 --ulimit nofile=65536:65536 \
+  "${limits[@]}" \
+  -e RUNNER_JITCONFIG \
+  "$IMAGE" \
+  bash -c 'jit=$RUNNER_JITCONFIG; unset RUNNER_JITCONFIG; exec ./run.sh --jitconfig "$jit"'

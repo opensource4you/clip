@@ -2,25 +2,30 @@
 
 `kafka-full` 和 `kafka-e2e` 跑在社群 VM 上；`kafka-loop` 可以在表單的 `runner` 選 `github`（GitHub 的機器，預設）或 `community-vm`（社群 VM）。下表是排到社群 VM 時用的 runner。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
 
-| workflow   | runs-on 的 label | 每台 runner 數 | 說明 |
-|------------|------------------|----------------|------|
-| kafka-loop | `kafka`          | 多個           | 一個 runner 跑一個容器，要平行幾個就註冊幾個 |
-| kafka-full | `kafka-full`     | **一個**       | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
-| kafka-e2e  | `kafka-e2e`      | **一個**       | e2e 會吃滿整台機器，同時只能跑一個 |
+runner 有兩種形式：kafka-loop、kafka-full 用「一次性容器」，kafka-e2e 的 runner 直接裝在 host 上。
 
-一個 runner 同時只跑一個 job，所以「一台機器同時跑幾個 job」由那台註冊幾個 runner 決定。
-job 被取消時 runner 只會殺掉 podman 這個 client，container 會繼續跑、佔著 Gradle cache 的鎖。
-kafka-full、kafka-loop 在跑之前和結束時，都會用 `kafka/ci/remove_cache_containers.sh` 清掉掛著同一個 cache 的 container。
-要吃滿整台機器的 workflow（full、e2e）只能排在「只註冊一個 runner」的機器上，
-目前做法是 e2e 機器的 runner 同時帶 `kafka-e2e` 和 `kafka-full` 兩個 label：
-同一台一次只會跑其中一個，也不會被 loop 擠到。
+| workflow   | runs-on 的 label | 每台位置數 | runner 的形式 | 說明 |
+|------------|------------------|------------|---------------|------|
+| kafka-loop | `kafka`          | 多個       | 一次性容器    | 一個位置同時跑一個 job，要平行幾個就開幾個位置；每個位置用 `--cpus` 限制 CPU |
+| kafka-full | `kafka-full`     | **一個**   | 一次性容器    | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器；不要設 `--cpus`、`--memory` |
+| kafka-e2e  | `kafka-e2e`      | **一個**   | 裝在 host 上  | e2e 會吃滿整台機器，同時只能跑一個；要用 host 上的 podman 起一堆容器，所以不能放進容器 |
 
-已經註冊好的 runner 可以直接加 label，不用重裝（`<ID>` 用下面第一行查）：
+VM 照用途命名（`kafka-e2e-1`、`kafka-full-1`、`kafka-loop-1`），runner 的名字會跟著 hostname。
+kafka-full 和 kafka-e2e 都要吃滿整台機器，放在不同的機器上。
 
-```bash
-gh api repos/opensource4you/clip/actions/runners -q '.runners[] | [.id, .name, ([.labels[].name] | join(","))] | @tsv'
-gh api -X POST repos/opensource4you/clip/actions/runners/<ID>/labels -f 'labels[]=kafka-full'
-```
+## 一次性容器（kafka-loop、kafka-full）
+
+workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`），跟在 GitHub 的機器上跑是同一套步驟；
+隔離和清理由 runner 負責，做法跟 GitHub 的機器一樣是「每個 job 一個全新的環境」：
+
+- VM 上不裝 runner，只有 podman 和 `runner/container-runner.sh`。它跟 GitHub 要一份只能用一次的 runner 設定，
+  起一個新容器（`ghcr.io/opensource4you/clip-runner`，由 `runner-image` workflow 每週重建），容器裡的 runner 接一個 job。
+- job 結束（成功、失敗、被取消都一樣）runner 就退出，容器整個刪掉；job 留下的 process、Gradle daemon、檔案都不會留到下一個 job。
+  systemd（`clip-runner@<N>`）接著再起一個新的。
+- 容器不掛 host 的任何目錄，所以沒有共用的 Gradle cache，每個 job 都會重新下載 JDK 和相依套件（幾分鐘）。
+- 一台機器同時跑幾個 job 由「位置數」（`--slots`）決定。
+
+**同一個 label 底下不能混用兩種形式**：workflow 分不出來，job 排到裝在 host 上的 runner 就沒有隔離了。
 
 ## 安全設定（clip 是 public repo，務必先做）
 
@@ -34,17 +39,21 @@ gh api -X POST repos/opensource4you/clip/actions/runners/<ID>/labels -f 'labels[
    ```
    之後看到外人的 PR 等待 approve 時，先確認沒改到 `.github/` 再按。
 2. VM 上不要放任何憑證（SSH key、雲端 token、gh 登入），網路跟內部環境隔開。
+   唯一的例外是一次性容器要用的 token（見「安裝」），它只放在 host 上、容器裡看不到。
+   不要把它放進開 VM 時的 user data：VM 裡任何程式（包括容器裡的 job）都能從 metadata 服務（169.254.169.254）讀到 user data。
 3. log 是公開的，workflow 不要印出任何機密。token 不能用 workflow_dispatch 的 input 傳
    （input 會顯示在 run 頁面），要放在 secrets。
 
 ## 需要的工具
 
-- 共通：git、python3、zip、podman（rootless 即可）。loop 和 full 都在 eclipse-temurin 容器裡跑，host 不需要 JDK
-- e2e 另外需要 host 上的 JDK（含 `javac`），因為 build 是在 host 上跑 `./gradlew`。
+安裝用的 script 都會裝好，這裡只是列出來：
+
+- loop、full（一次性容器）：host 上只要 podman（rootless）、jq、curl。
+  JDK 由 workflow 的 `actions/setup-java` 裝在容器裡，其他工具在映像檔裡（`runner/Dockerfile`）。
+- e2e：git、python3、zip、podman（rootless 即可），加上 host 上的 JDK（含 `javac`），因為 build 是在 host 上跑 `./gradlew`。
   - 新版 Kafka 的 ducker-ak 會自動偵測 docker 或 podman，trunk 用 podman 就能跑。
     較舊的分支可能只支援 docker。
   - Host 上的 JDK 版本決定能 build 哪些分支，例如 JDK 25 可以 build trunk，但舊分支的 Gradle 可能不支援。
-  Claude Code 第一次跑時會自動裝到 `~/.local/bin`。
 
 ## specula
 
@@ -97,9 +106,59 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
   或改起始的模式：`systemctl --user edit specula-rc@<target>`，加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
 - 在 VM 上看狀態：`systemctl --user list-units 'specula-rc@*'`、`tmux -L specula-<target> attach`（Ctrl-b d 離開，不要按 Ctrl-C）。
 
-## 安裝
+## 安裝：一次性容器（kafka-loop、kafka-full）
 
-kafka-e2e 的機器用 script 裝（工具、JDK、runner 一次裝好；一台一個 runner，名字用 VM 的 hostname）：
+### 1. token（每台 VM 都要放一份）
+
+`runner/container-runner.sh` 每起一個 runner 都要呼叫 GitHub API，所以 host 上要有一個能建立 runner 的 fine-grained token。兩種選一種：
+
+| | 註冊在 clip（預設） | 註冊在 org |
+|---|---|---|
+| token 的權限 | Repository access 只選 `clip`，Repository permissions 的 **Administration: Read and write** | Organization permissions 的 **Self-hosted runners: Read and write** |
+| `setup-container-runner.sh` 的參數 | 不用加 | `--scope orgs/opensource4you` |
+| 其他設定 | 無 | runner group 要允許 public repo，並限定只有 `clip` 能用（Settings -> Actions -> Runner groups） |
+| token 外流的後果 | 可以改 clip 的設定（Administration 的範圍很大） | 只能增刪 org 的 runner |
+
+token 外流時，兩種都能註冊假的 runner 去接 job，所以到期日設短一點，外流就立刻撤銷。
+
+在 VM 上（token 用貼的，不要出現在指令列或 shell 歷史裡）：
+
+```bash
+mkdir -p ~/.config/clip-runner && chmod 700 ~/.config/clip-runner
+(umask 077; cat > ~/.config/clip-runner/token)   # 貼上 token，按 Enter 再按 Ctrl-D
+```
+
+### 2. 安裝
+
+在 VM 上跑，或貼到開 VM 時的 user data（「發動雲實例」->「設置」->「自訂腳本」，前面加一行 `#!/bin/bash`）。
+user data 會用 root 執行，裝給 `fedora` 這個帳號（`--user` 可以改）。先裝再放 token 也可以，runner 會每 10 秒重試。
+
+```bash
+# kafka-loop：例如 32 核的機器開 10 個位置，每個 3 顆 CPU
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
+  | bash -s -- --labels kafka --slots 10 --cpus 3
+
+# kafka-full：一個位置，不限制
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
+  | bash -s -- --labels kafka-full
+```
+
+重跑會用新的參數蓋掉舊設定（改位置數、label 都用這個）。
+
+映像檔第一次推上去之後，要到 org 的 Packages -> `clip-runner` -> Package settings 把它改成 public，VM 才拉得到。
+目前只建 x64 的映像檔。
+
+### 3. 在 VM 上看狀態
+
+```bash
+systemctl --user list-units 'clip-runner@*'
+journalctl --user -u 'clip-runner@*' -f
+podman ps
+```
+
+## 安裝：裝在 host 上的 runner（kafka-e2e）
+
+工具、JDK、runner 一次裝好；一台一個 runner，名字用 VM 的 hostname：
 
 ```bash
 # 在自己電腦上拿註冊 token（1 小時內有效，可以重複用在好幾台）
@@ -107,43 +166,6 @@ gh api -X POST repos/opensource4you/clip/actions/runners/registration-token -q .
 # 在 VM 上
 curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-host-runner.sh \
   | bash -s -- --labels kafka-e2e --token <token>
-```
-
-其他 label 目前還是手動裝：
-
-先在自己電腦上拿註冊 token（1 小時內有效，可重複用來註冊多個 runner）：
-
-```bash
-gh api -X POST repos/opensource4you/clip/actions/runners/registration-token -q .token
-```
-
-在 VM 上（以 Fedora 為例），`LABEL` 和 `N` 依上表設定：
-
-```bash
-TOKEN=貼上token
-LABEL=kafka   # e2e 機器用 kafka-e2e,kafka-full
-N=3           # e2e 機器用 1
-ARCH=x64      # ARM 機器改成 arm64
-
-sudo dnf install -y policycoreutils-python-utils
-sudo loginctl enable-linger "$USER"   # rootless podman 在 systemd service 底下需要
-
-VER=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | sed -n 's/.*"tag_name": "v\([^"]*\)".*/\1/p')
-for i in $(seq 1 $N); do
-  d=~/actions-runner-${LABEL%%,*}-$i
-  mkdir -p $d && cd $d
-  curl -fsSL https://github.com/actions/runner/releases/download/v$VER/actions-runner-linux-$ARCH-$VER.tar.gz | tar xz
-  ./config.sh --unattended --replace \
-    --url https://github.com/opensource4you/clip \
-    --token "$TOKEN" \
-    --name "$(hostname)-${LABEL%%,*}-$i" \
-    --labels "$LABEL"
-  sudo ./svc.sh install "$USER"
-  # SELinux 預設不讓 systemd 執行家目錄裡的檔案，要改標籤，不然 service 會 203/EXEC
-  sudo semanage fcontext -a -t bin_t "$d/runsvc\.sh"
-  sudo restorecon -v "$d/runsvc.sh"
-  sudo ./svc.sh start
-done
 ```
 
 ## 狀態和結果在哪看
@@ -155,6 +177,7 @@ done
   artifact（test report、ducktape results）保留 14 天。
 - 在 VM 上：
   ```bash
-  systemctl list-units 'actions.runner.*'
+  systemctl list-units 'actions.runner.*'          # 裝在 host 上的 runner
+  systemctl --user list-units 'clip-runner@*'      # 一次性容器
   podman ps
   ```
