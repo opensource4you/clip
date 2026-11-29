@@ -99,6 +99,18 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
 
 ## 安裝
 
+kafka-e2e 的機器用 script 裝（工具、JDK、runner 一次裝好；一台一個 runner，名字用 VM 的 hostname）：
+
+```bash
+# 在自己電腦上拿註冊 token（1 小時內有效，可以重複用在好幾台）
+gh api -X POST repos/opensource4you/clip/actions/runners/registration-token -q .token
+# 在 VM 上
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-host-runner.sh \
+  | bash -s -- --labels kafka-e2e --token <token>
+```
+
+其他 label 目前還是手動裝：
+
 先在自己電腦上拿註冊 token（1 小時內有效，可重複用來註冊多個 runner）：
 
 ```bash
