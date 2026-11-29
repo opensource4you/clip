@@ -122,11 +122,18 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
 
 token 外流時，兩種都能註冊假的 runner 去接 job，所以到期日設短一點，外流就立刻撤銷。
 
-**一台 VM 一顆 token。** GitHub 可以同時有很多顆權限一樣的 token，彼此獨立，所以加新機器時直接再建一顆
-（名字取 `clip-runner-<機器名>`），已經裝好的機器不用動。機器退役或懷疑外流時，只撤銷那一台的。
+**所有容器 runner 的 VM 共用同一顆 token。** token 在 GitHub 上只顯示一次，之後加機器就從已經裝好的機器複製過去
+（在自己電腦上執行，token 不會顯示在畫面上，最後印出的數字應該是 93 左右）：
 
-token 到期時，那台機器會起不了新的 runner（log 裡是 401）：建一顆新的，重新寫入
-`~/.config/clip-runner/token` 即可，不用重啟，下一次起 runner 時就會讀到。
+```bash
+ssh <已經裝好的機器> 'cat ~/.config/clip-runner/token' \
+  | ssh <新機器> 'mkdir -p ~/.config/clip-runner && chmod 700 ~/.config/clip-runner && umask 077 && cat > ~/.config/clip-runner/token && wc -c ~/.config/clip-runner/token'
+```
+
+token 到期（或懷疑外流而撤銷）時，建一顆新的，每一台都要換：重新寫入 `~/.config/clip-runner/token` 即可，
+不用重啟，下一次起 runner 時就會讀到。沒換的機器會起不了新的 runner（log 裡是 401）。
+
+第一次建 token、或每一台都拿不到舊的時候，才需要下面這一步。
 
 在 VM 上（token 用貼的，不要出現在指令列或 shell 歷史裡）：
 
@@ -148,7 +155,17 @@ curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/set
   | bash -s -- --labels kafka-junit --scope orgs/opensource4you --group-id 3
 ```
 
-重跑會用新的參數蓋掉舊設定。要在一台機器上切出多個位置時用 `--slots N --cpus N --memory N`。
+重跑會用新的參數蓋掉舊設定，**也會重啟 runner，正在跑的 job 會被中斷**，所以要先確認那台是 Idle。
+
+只是要更新 `run.sh`（repo 裡的 `runner/container-runner.sh` 改了）的話不用重跑安裝，換掉檔案就好，
+正在跑的 job 不受影響，下一次起 runner 時生效：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/container-runner.sh -o /tmp/run.sh \
+  && install -m 755 /tmp/run.sh ~/.local/share/clip-runner/run.sh && rm /tmp/run.sh
+```
+
+要在一台機器上切出多個位置時用 `--slots N --cpus N --memory N`。
 
 映像檔第一次推上去之後，要到 org 的 Packages -> `clip-runner` -> Package settings 把它改成 public，VM 才拉得到。
 目前只建 x64 的映像檔。
