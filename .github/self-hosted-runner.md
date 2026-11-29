@@ -170,6 +170,28 @@ curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/con
 映像檔第一次推上去之後，要到 org 的 Packages -> `clip-runner` -> Package settings 把它改成 public，VM 才拉得到。
 目前只建 x64 的映像檔。
 
+### 固定註冊（VM 上不放長期 token）
+
+上面的做法每個 job 都重新註冊一個 runner，所以 VM 上要有一顆能管理 runner 的 token。
+org 的管理員只願意給一次性的註冊 token 時（例如 ASF Infra 的流程），改用固定註冊：runner 只註冊一次、名字固定，
+每個 job 還是在新的容器裡跑。先照上面第 2 步安裝（不用放 token），再：
+
+```bash
+# 註冊 token 從 org 的 Settings -> Actions -> Runners -> New runner -> New self-hosted runner 頁面拿，1 小時內有效
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/register-container-runner.sh \
+  | bash -s -- --url https://github.com/opensource4you --group clip --token <註冊 token>
+```
+
+| | 每次註冊 | 固定註冊 |
+|---|---|---|
+| VM 上的憑證 | 能增刪 org 裡所有 runner 的 token | 只有這個 runner 自己的身分（`registration-<slot>.tar`） |
+| runner 的名字 | 每個 job 不同（`<hostname>-<slot>-<時間>`） | 固定（`<hostname>-<slot>`） |
+| job 拿得到的東西 | 用過就失效的一次性設定 | 這個 runner 的身分，可以重複用 |
+
+固定註冊時，在容器裡跑的 job 讀得到 runner 的身分，拿走的話可以冒充這個 runner 去接之後的 job，
+所以這種 runner 只能給信任的人的 PR 用。另外 runner 不是 ephemeral 的，靠 `--once` 跑完一個 job 就退出，
+退出的瞬間 GitHub 有可能剛好再派一個 job 過來，那個 job 會卡到逾時。
+
 ### 3. 在 VM 上看狀態
 
 ```bash
