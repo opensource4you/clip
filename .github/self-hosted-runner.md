@@ -71,6 +71,42 @@ public 的 summary 只有狀態、輪數、花費和時間。
 - 每個 target 的工作目錄在 `~/specula-work/<target>`，phase 之間接著用；表單勾 `reset` 才會從頭開始。
   每次 Claude 的完整 log 在 `~/specula-work/<target>/.specula-output/runs/`。
 
+### 不經過 GitHub Actions：在專用 VM 上用 Remote Control
+
+Specula 本身就是 Claude Code 的指令，所以也可以不用 workflow：在一台專用的 VM 上開著 `claude remote-control`，
+從 claude.ai/code 進那個 session 打字（例如「讀 guidance/kafka-share-groups.md，跑 /code-analysis，做完就停」）。
+Claude 在 VM 上執行，TLC 用的是 VM 的 CPU 和記憶體；瀏覽器關掉也會繼續跑，結果在對話裡和 VM 的 `.specula-output/`。
+
+跟 workflow 的差別：用的是登入帳號的訂閱額度（不是 API key，會受額度上限限制）、只有登入的人能用、
+沒有 Slack 通知和花費統計、不會自動一個 phase 接一個（要自己說「一路跑到 bug-classification」）。
+這台 VM 上有登入狀態，不要再註冊成 runner 或拿來跑別人的 PR。
+
+設定（`setup-vm.sh` 會裝工具、放 systemd unit、準備 target 的工作目錄；可以重跑，多個 target 就多給幾個名字）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/specula/setup-vm.sh | bash -s -- kafka-share-groups
+export PATH="$HOME/.local/bin:$PATH"
+claude auth login            # 用訂閱登入，每台 VM 一次；setup-token 產生的 token 和 ANTHROPIC_API_KEY 都不能用
+```
+
+每個 target 一次：
+
+```bash
+T=kafka-share-groups
+cd ~/specula-work/$T && claude remote-control   # 第一次會問要不要啟用、要不要信任這個目錄，回答 y，看到 session 網址後按 Ctrl-C
+systemctl --user enable --now specula-rc@$T
+```
+
+之後 claude.ai/code 的 session 清單裡會有 `specula-<target>`（電腦圖示，線上時有綠點）。
+
+- TLC 一次要跑 30 分鐘以上，unit 已經把 shell 指令的時間上限調高；只設環境變數有時不會生效，
+  同樣的值也寫進 VM 的 `~/.claude/settings.json`：`{"env":{"BASH_DEFAULT_TIMEOUT_MS":"1800000","BASH_MAX_TIMEOUT_MS":"10800000"}}`
+- 預設每個指令都會先問過你才執行。要改起始的權限模式：`systemctl --user edit specula-rc@<target>`，
+  加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
+- workflow 會額外交代 Claude 的規則（一次只跑一個 TLC、heap 和 worker 數、不要 commit/push、不要用 sudo）在這裡不會自動帶上，
+  需要的話在第一句話裡講。
+- 連線期間對話紀錄會存在 Anthropic 的伺服器上（在登入的帳號底下，不是公開的）。
+
 ## 安裝
 
 先在自己電腦上拿註冊 token（1 小時內有效，可重複用來註冊多個 runner）：

@@ -1,0 +1,27 @@
+# systemd user unit：讓 Specula 專用 VM 上的 `claude remote-control` 一直開著，
+# 之後從 claude.ai/code 進這個 session 打字就能跑 Specula（不經過 GitHub Actions，用的是登入帳號的訂閱額度）。
+# instance 名稱是 target，在 ~/specula-work/<target> 底下啟動，session 叫 specula-<target>：
+#   systemctl --user enable --now specula-rc@kafka-share-groups
+# 包在 tmux 裡跑，想看連線狀態或 session 網址時：tmux -L specula-<target> attach（Ctrl-b d 離開）
+# 第一次要先手動跑一次回答確認問題，見 .github/self-hosted-runner.md
+[Unit]
+Description=Claude Code Remote Control for Specula (%i)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=forking
+WorkingDirectory=%h/specula-work/%i
+# Claude Code 的 shell 指令預設 2 分鐘、最多 10 分鐘就被砍掉；TLC 的 BFS 一次要跑 30 分鐘以上
+Environment=BASH_DEFAULT_TIMEOUT_MS=1800000
+Environment=BASH_MAX_TIMEOUT_MS=10800000
+# 要加給 claude remote-control 的參數（例如 --permission-mode acceptEdits），用 systemctl --user edit 覆蓋
+Environment=RC_ARGS=
+ExecStart=/usr/bin/tmux -L specula-%i new-session -d -s specula-%i "exec %h/.local/bin/claude remote-control --name specula-%i ${RC_ARGS}"
+ExecStop=/usr/bin/tmux -L specula-%i kill-server
+# 網路斷太久 remote-control 會自己結束，tmux 跟著關掉，這裡再把它叫起來
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
