@@ -122,14 +122,11 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
 
 token 外流時，兩種都能註冊假的 runner 去接 job，所以到期日設短一點，外流就立刻撤銷。
 
-**所有容器 runner 的 VM 共用同一顆 token。** token 只在產生時顯示一次，所以加新機器時：
+**一台 VM 一顆 token。** GitHub 可以同時有很多顆權限一樣的 token，彼此獨立，所以加新機器時直接再建一顆
+（名字取 `clip-runner-<機器名>`），已經裝好的機器不用動。機器退役或懷疑外流時，只撤銷那一台的。
 
-- 手邊還有 token：直接放到新機器上
-- 已經複製不到：到 token 頁面按 Regenerate，舊的那顆會立刻失效，**每一台已經裝好的 VM 都要換成新的**
-  （重新寫入 `~/.config/clip-runner/token` 即可，不用重啟，下一次起 runner 時就會讀到）
-- token 到期時也一樣，每一台都要換；沒換的機器會起不了新的 runner（log 裡是 401）
-
-目前放了這顆 token 的機器：`kafka-junit-1`、另一邊的 Ubuntu VM。加減機器時更新這份清單。
+token 到期時，那台機器會起不了新的 runner（log 裡是 401）：建一顆新的，重新寫入
+`~/.config/clip-runner/token` 即可，不用重啟，下一次起 runner 時就會讀到。
 
 在 VM 上（token 用貼的，不要出現在指令列或 shell 歷史裡）：
 
