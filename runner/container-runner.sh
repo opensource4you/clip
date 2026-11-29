@@ -47,7 +47,8 @@ RUNNER_JITCONFIG=$(jq -r .encoded_jit_config <<< "$resp")
 export RUNNER_JITCONFIG
 
 # 接過 job 的 runner GitHub 會自己移除；沒接到 job 就被停掉的（例如 systemctl stop）要自己刪，不然會留一個 offline 的
-cleanup() { api DELETE "/$runner_id" >/dev/null 2>&1 || true; }
+# 刪不掉也不擋事（GitHub 一天後會自己清掉 offline 的一次性 runner），但把原因印出來才查得到
+cleanup() { api DELETE "/$runner_id" >/dev/null || echo "移除 runner $runner_id 失敗（已經被 GitHub 移除時是正常的）" >&2; }
 trap cleanup EXIT
 
 limits=()
