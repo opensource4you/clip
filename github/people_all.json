@@ -192,6 +192,7 @@
     "kubernetes-sigs/kueue",
     "kubernetes-sigs/dra-driver-nvidia-gpu",
     "ray-project/ray",
-    "kuberay-project/kuberay"
+    "kuberay-project/kuberay",
+    "sgl-project/sglang"
   ]
 }
