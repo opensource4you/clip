@@ -47,5 +47,5 @@ cat <<NEXT
   claude auth login        # 用訂閱登入，只要做一次
 
 每個 target 一次：
-$(for t in "$@"; do printf '  cd ~/specula-work/%s && claude remote-control   # 兩個問題都回答 y，看到 session 網址後按 Ctrl-C\n  systemctl --user enable --now specula-rc@%s\n' "$t" "$t"; done)
+$(for t in "$@"; do printf '  cd ~/specula-work/%s && claude remote-control --name specula-%s   # 問題回答 y、spawn mode 選 1，看到 Connected 後按 Ctrl-C\n  systemctl --user enable --now specula-rc@%s\n' "$t" "$t" "$t"; done)
 NEXT

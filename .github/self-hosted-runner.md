@@ -93,7 +93,9 @@ claude auth login            # 用訂閱登入，每台 VM 一次；setup-token 
 
 ```bash
 T=kafka-share-groups
-cd ~/specula-work/$T && claude remote-control   # 第一次會問要不要啟用、要不要信任這個目錄，回答 y，看到 session 網址後按 Ctrl-C
+# 第一次會問要不要啟用、要不要信任這個目錄（回答 y）和 spawn mode（選 1，same-dir，phase 之間才接得上），看到 Connected 後按 Ctrl-C。
+# 這裡就要帶 --name：這次建立的 session 之後會被 systemd 那個接回去沿用，沒帶的話名字是自動產生的，分不出是哪個 target
+cd ~/specula-work/$T && claude remote-control --name specula-$T
 systemctl --user enable --now specula-rc@$T
 ```
 
