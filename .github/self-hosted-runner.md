@@ -122,22 +122,33 @@ phase 的順序：code-analysis、spec-generation、harness-generation、validat
 
 token 外流時，兩種都能註冊假的 runner 去接 job，所以到期日設短一點，外流就立刻撤銷。
 
+**所有容器 runner 的 VM 共用同一顆 token。** token 只在產生時顯示一次，所以加新機器時：
+
+- 手邊還有 token：直接放到新機器上
+- 已經複製不到：到 token 頁面按 Regenerate，舊的那顆會立刻失效，**每一台已經裝好的 VM 都要換成新的**
+  （重新寫入 `~/.config/clip-runner/token` 即可，不用重啟，下一次起 runner 時就會讀到）
+- token 到期時也一樣，每一台都要換；沒換的機器會起不了新的 runner（log 裡是 401）
+
+目前放了這顆 token 的機器：`kafka-junit-1`、另一邊的 Ubuntu VM。加減機器時更新這份清單。
+
 在 VM 上（token 用貼的，不要出現在指令列或 shell 歷史裡）：
 
 ```bash
 mkdir -p ~/.config/clip-runner && chmod 700 ~/.config/clip-runner
-(umask 077; cat > ~/.config/clip-runner/token)   # 貼上 token，按 Enter 再按 Ctrl-D
+# 出現 token: 之後貼上（終端機用 Ctrl+Shift+V，畫面不會顯示），按 Enter
+read -rsp 'token: ' t && (umask 077; printf '%s' "$t" > ~/.config/clip-runner/token); unset t; echo
+wc -c ~/.config/clip-runner/token   # 確認不是 0；fine-grained token 大約 93 個字元
 ```
 
 ### 2. 安裝
 
 在 VM 上跑，或貼到開 VM 時的 user data（「發動雲實例」->「設置」->「自訂腳本」，前面加一行 `#!/bin/bash`）。
-user data 會用 root 執行，裝給 `fedora` 這個帳號（`--user` 可以改）。先裝再放 token 也可以，runner 會每 10 秒重試。
+Fedora 和 Ubuntu 24.04 以上都能用。user data 會用 root 執行，裝給 `fedora` 這個帳號（`--user` 可以改）。先裝再放 token 也可以，runner 會每 10 秒重試。
 
 ```bash
-# kafka-junit：一個位置，不限制 CPU 和記憶體
+# kafka-junit：一個位置，不限制 CPU 和記憶體；註冊在 org 的 runner group clip（id 3）
 curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/runner/setup-container-runner.sh \
-  | bash -s -- --labels kafka-junit
+  | bash -s -- --labels kafka-junit --scope orgs/opensource4you --group-id 3
 ```
 
 重跑會用新的參數蓋掉舊設定。要在一台機器上切出多個位置時用 `--slots N --cpus N --memory N`。
