@@ -1,13 +1,13 @@
 # 取代原本 Jenkins 的 kafka_loop pipeline：反覆跑 Kafka 測試，抓 flaky。
-# 可以選在 GitHub 的機器（免費、平行數多、每個 job 最多 6 小時）或社群 VM（self-hosted runner）上跑。
+# 測試跑在社群 VM（self-hosted runner）上；setup 和 report 這兩個只花幾秒的 job 跑在 GitHub 的機器上，不佔 VM 的位置。
 # 觸發：Actions -> kafka-loop -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # 結果：run 頁面公開可看；最下面的 report job 會彙整每個失敗測試的次數和重跑指令。
-# workflow 只管「跑什麼」：裝 JDK、抓 kafka、反覆跑 ./gradlew，兩種機器走同一套步驟。隔離和清理由 runner 負責
-# （GitHub 的機器每個 job 一台新 VM；社群 VM 上每個 job 都在一個用完就丟的 runner 容器裡跑）。
+# workflow 只管「跑什麼」：裝 JDK、抓 kafka、反覆跑 ./gradlew。隔離和清理由 runner 負責
+# （每個 job 都在一個用完就丟的 runner 容器裡跑）。
 # Runner 設定見 .github/self-hosted-runner.md
 
 name: kafka-loop
-run-name: "loop ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.test }} x${{ inputs.loops }} (${{ inputs.jdk }}, ${{ inputs.runner }})"
+run-name: "loop ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.test }} x${{ inputs.loops }} (${{ inputs.jdk }})"
 
 on:
   workflow_dispatch:
@@ -30,15 +30,10 @@ on:
         description: 每個 job 跑幾次
         default: "20"
       parallel:
-        description: 同時開幾個 job（每個佔一個 runner；community-vm 能同時跑幾個看開了幾個位置）
+        description: 同時開幾個 job（每個佔 VM 上的一個位置；超過位置數的會排隊）
         type: choice
         options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
         default: "3"
-      runner:
-        description: 在哪裡跑：github（GitHub 的機器，免費，一個 job 最多 6 小時）或 community-vm（社群 VM）
-        type: choice
-        options: [github, community-vm]
-        default: github
 
 permissions:
   contents: read
@@ -198,11 +193,10 @@ jobs:
 
   loop:
     needs: setup
-    runs-on: ${{ inputs.runner == 'community-vm' && fromJSON('["self-hosted","linux","kafka"]') || 'ubuntu-latest' }}
-    timeout-minutes: ${{ inputs.runner == 'community-vm' && 720 || 350 }}
+    runs-on: [self-hosted, linux, kafka]
+    timeout-minutes: 720
     strategy:
       fail-fast: false
-      # GitHub 免費方案整個 org 同時最多 20 個 job，留一半給 community-prs 和其他 repo
       max-parallel: 10
       matrix:
         id: ${{ fromJSON(needs.setup.outputs.ids) }}

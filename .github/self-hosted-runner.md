@@ -1,6 +1,6 @@
 # Self-hosted runner（社群 VM）
 
-`kafka-full` 和 `kafka-e2e` 跑在社群 VM 上；`kafka-loop` 可以在表單的 `runner` 選 `github`（GitHub 的機器，預設）或 `community-vm`（社群 VM）。下表是排到社群 VM 時用的 runner。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
+`kafka-loop`、`kafka-full`、`kafka-e2e` 的測試都跑在社群 VM 上（只有 kafka-loop 裡解析輸入和彙整結果這兩個幾秒鐘的 job 用 GitHub 的機器）。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
 
 runner 有兩種形式：kafka-loop、kafka-full 用「一次性容器」，kafka-e2e 的 runner 直接裝在 host 上。
 
@@ -15,7 +15,7 @@ kafka-full 和 kafka-e2e 都要吃滿整台機器，放在不同的機器上。
 
 ## 一次性容器（kafka-loop、kafka-full）
 
-workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`），跟在 GitHub 的機器上跑是同一套步驟；
+workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 隔離和清理由 runner 負責，做法跟 GitHub 的機器一樣是「每個 job 一個全新的環境」：
 
 - VM 上不裝 runner，只有 podman 和 `runner/container-runner.sh`。它跟 GitHub 要一份只能用一次的 runner 設定，
