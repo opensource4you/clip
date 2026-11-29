@@ -1,13 +1,13 @@
 # 完整跑一次 Kafka 的 JUnit 測試，失敗的測試會重跑（跟官方 CI 一樣用 Gradle 的 test-retry）。
 # 只跑在社群 VM 上：GitHub 的機器只有 4 核，整個 suite 要跑好幾個小時。
-# 整個 job 吃滿一台機器，靠 Gradle 的 maxParallelForks 平行，所以排在只有一個 runner 的 kafka-full 機器上。
+# 整個 job 吃滿一台機器，靠 Gradle 的 maxParallelForks 平行，所以排在只有一個位置的 kafka-junit 機器上。
 # workflow 只管「跑什麼」：裝 JDK、抓 kafka、跑 ./gradlew。隔離和清理由 runner 負責
 # （社群 VM 上每個 job 都在一個用完就丟的 runner 容器裡跑）。
-# 觸發：Actions -> kafka-full -> Run workflow（只有對 clip 有 write 權限的人能按）。
+# 觸發：Actions -> kafka-junit -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # Runner 設定見 .github/self-hosted-runner.md
 
-name: kafka-full
-run-name: "full ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})"
+name: kafka-junit
+run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})"
 
 on:
   workflow_dispatch:
@@ -42,8 +42,8 @@ permissions:
   contents: read
 
 jobs:
-  full:
-    runs-on: [self-hosted, linux, kafka-full]
+  junit:
+    runs-on: [self-hosted, linux, kafka-junit]
     timeout-minutes: 600
     env:
       ACCOUNT: ${{ inputs.account }}
@@ -122,7 +122,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "## kafka-full: \`${ACCOUNT}/${REVISION}\`"
+            echo "## kafka-junit: \`${ACCOUNT}/${REVISION}\`"
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${JDK}\`"
@@ -143,7 +143,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: full-test-results
+          name: junit-test-results
           path: |
             out/test-results.tgz
             out/gradle.log
