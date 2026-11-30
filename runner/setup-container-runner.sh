@@ -116,6 +116,8 @@ for i in $(seq 1 "$slots"); do
 done
 
 echo "裝好了：$slots 個位置，labels=$labels"
-if [ ! -s "$conf/token" ]; then
-  echo "還沒有 token，runner 會每 10 秒重試一次。請把 token 放到 $conf/token（權限 600），見 .github/self-hosted-runner.md"
+if [ ! -s "$conf/token" ] && ! compgen -G "$conf/registration-*.tar" >/dev/null; then
+  echo "還沒有憑證，runner 會每 10 秒重試一次。二選一，見 .github/self-hosted-runner.md："
+  echo "  每次註冊：把 token 放到 $conf/token（權限 600）"
+  echo "  固定註冊：用註冊 token 跑 register-container-runner.sh"
 fi
