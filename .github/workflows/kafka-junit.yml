@@ -104,6 +104,8 @@ jobs:
           mem_gb=$(free -g | awk '/^Mem:/{print $2}')
           forks=$(( (mem_gb - 8) / 4 ))
           (( forks > $(nproc) )) && forks=$(nproc)
+          # 上限 16：32 核 125G 的機器開 29 個 fork 沒有比 13 個快，對時間敏感的整合測試反而大量 timeout
+          (( forks > 16 )) && forks=16
           (( forks < 1 )) && forks=1
           echo "cpu $(nproc), mem ${mem_gb}G -> maxParallelForks=$forks"
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
