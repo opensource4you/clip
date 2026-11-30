@@ -1,12 +1,14 @@
 #!/bin/bash
 
-# 在獨立的 Podman 容器裡跑 Kafka 測試。三種用法：
-#   1. 互動模式：    ./test-kafka.sh
-#   2. 執行一次指令：./test-kafka.sh -- ./gradlew :clients:test --tests ProducerConfigTest
-#   3. 壓力測試：    ./test-kafka.sh -p 4 -r 30 -- ./gradlew :clients:test --tests ProducerConfigTest
+# 在獨立的 Podman 容器裡跑 Kafka 測試。四種用法：
+#   1. 完整測試：./test-kafka.sh
+#      跑 ./gradlew test，失敗的測試自動重試一次
+#   2. 指定測試：./test-kafka.sh -t ProducerConfigTest
+#      只給測試名稱，module 自動找
+#   3. 壓力測試：./test-kafka.sh -p 4 -r 30 -t ProducerConfigTest
 #      同時開多個容器、每個重複跑多輪，用來驗證測試是否穩定
-# 2 和 3 的 gradle 指令可以用 -t 代替：只給測試名稱，module 自動找
-#                    ./test-kafka.sh -p 4 -r 30 -t ProducerConfigTest
+#   4. 互動模式：./test-kafka.sh -s
+# 1 到 3 的 log 和測試報告都存在 ~/test-kafka/<時間>/
 
 # ==========================================
 # 1. 自動偵測系統資源
@@ -41,16 +43,21 @@ PARALLEL=1
 ROUNDS=1
 LOG_ROOT="$DEFAULT_LOG_ROOT"
 INTERVAL=30
+SHELL_MODE=false
+# 完整測試時每個失敗的測試最多重試幾次，以及失敗超過幾個就不再重試 (多半是真的壞了)
+FULL_TEST_RETRIES=1
+FULL_TEST_RETRY_FAILURES=10
 CMD_ARGS=()
 TESTS=()
 
 usage() {
-    echo "用法: $(basename "$0") [選項] [本機專案目錄路徑] [-t 測試 | -- 指令]"
+    echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
     echo ""
-    echo "不帶 -t 也不帶 '-- 指令' 時進入容器的互動 shell。"
-    echo "帶 '-- 指令' 時在專案工作區執行該指令，結束後容器即關閉，結束碼就是指令的結束碼。"
-    echo "帶 -t 時只要給測試名稱，腳本會在專案目錄裡找出它屬於哪個 module 並組出 gradle 指令。"
-    echo "再加上 -p 或 -r 就是壓力測試：同時開多個容器、每個重複執行指令多輪，任何一輪失敗就停掉所有容器。"
+    echo "什麼都不帶時跑完整測試 (./gradlew test --continue)，失敗的測試會自動重試 ${FULL_TEST_RETRIES} 次。"
+    echo "帶 -t 時只跑指定的測試，腳本會在專案目錄裡找出它屬於哪個 module 並組出 gradle 指令，不重試。"
+    echo "再加上 -p 或 -r 就是壓力測試：同時開多個容器、每個重複執行多輪，任何一輪失敗就停掉所有容器，不重試。"
+    echo "帶 -s 時進入容器的互動 shell，要跑其他 gradle 指令請用這個模式。"
+    echo "除了 -s 以外，log 和測試報告 (reports.tar.gz) 都存在 log 根目錄下以啟動時間命名的目錄。"
     echo ""
     echo "選項:"
     echo "  -c, --cpus <數量>      每個容器的 CPU 核心數"
@@ -61,20 +68,21 @@ usage() {
     echo "                         也可以用逗號或空白分開多個。名稱對應到多個檔案時全部都跑。"
     echo "                         有 @Flaky 的會自動加上 -Pkafka.test.run.flaky=true"
     echo "  -p, --parallel <數量>  同時執行的容器數 (預設: 1)"
-    echo "  -r, --rounds <次數>    每個容器重複執行指令的輪數 (預設: 1)"
-    echo "  -l, --log-dir <路徑>   壓力測試 log 的根目錄 (預設: $DEFAULT_LOG_ROOT)"
+    echo "  -r, --rounds <次數>    每個容器重複執行的輪數 (預設: 1)"
+    echo "  -s, --shell            進入容器的互動 shell，不跑測試"
+    echo "  -l, --log-dir <路徑>   log 的根目錄 (預設: $DEFAULT_LOG_ROOT)"
     echo "  -i, --interval <秒>    壓力測試的進度回報間隔 (預設: 30)"
     echo "  -h, --help             顯示此幫助訊息"
     echo ""
     echo "範例:"
-    echo "  $(basename "$0") -c 4 -m 8g ~/my-java-project"
-    echo "  $(basename "$0") -- ./gradlew :clients:test --tests ProducerConfigTest"
-    echo "  $(basename "$0") -p 4 -r 30 -- ./gradlew :clients:test --tests ProducerConfigTest"
+    echo "  $(basename "$0")"
+    echo "  $(basename "$0") ~/project/kafka-3.9"
+    echo "  $(basename "$0") -t ProducerConfigTest"
     echo "  $(basename "$0") -p 4 -r 30 -t ProducerConfigTest -t testClassicRebalanceCompletesWhenOverCapacityMemberIsRejected"
+    echo "  $(basename "$0") -s -c 4 -m 8g ~/my-java-project"
     echo ""
     echo "若未提供路徑，預設使用: $DEFAULT_DIR"
-    echo "重複執行 ./gradlew 時會自動在每個測試 task 後面加上 --rerun，否則第二輪起 Gradle 會直接跳過測試。"
-    echo "指令需要用到 && 或 | 等 shell 語法時，把整段指令用引號包成一個參數。"
+    echo "重複執行時會自動在每個測試 task 後面加上 --rerun，否則第二輪起 Gradle 會直接跳過測試。"
 }
 
 # ==========================================
@@ -89,8 +97,10 @@ while [[ "$#" -gt 0 ]]; do
         -r|--rounds) ROUNDS="$2"; shift ;;
         -l|--log-dir) LOG_ROOT="$2"; shift ;;
         -i|--interval) INTERVAL="$2"; shift ;;
+        -s|--shell) SHELL_MODE=true ;;
         -h|--help) usage; exit 0 ;;
-        --) shift; CMD_ARGS=("$@"); break ;;
+        --) echo "錯誤: '-- 指令' 已經移除。指定測試請用 -t，其他指令請用 -s 進容器執行"; exit 1 ;;
+        -*) echo "錯誤: 不認得的選項 '$1'"; usage; exit 1 ;;
         *) PROJECT_DIR_ARG="$1" ;; # 捕捉路徑參數
     esac
     shift
@@ -103,18 +113,14 @@ for value in "$PARALLEL" "$ROUNDS" "$INTERVAL"; do
     fi
 done
 
-if [ "${#TESTS[@]}" -gt 0 ] && [ "${#CMD_ARGS[@]}" -gt 0 ]; then
-    echo "錯誤: -t 和 '-- 指令' 只能擇一"
-    exit 1
-fi
-
 STRESS_MODE=false
 if [ "$PARALLEL" -gt 1 ] || [ "$ROUNDS" -gt 1 ]; then
     STRESS_MODE=true
-    if [ "${#CMD_ARGS[@]}" -eq 0 ] && [ "${#TESTS[@]}" -eq 0 ]; then
-        echo "錯誤: 使用 -p 或 -r 時必須用 -t 或 '-- 指令' 指定要重複執行的內容"
-        exit 1
-    fi
+fi
+
+if [ "$SHELL_MODE" = true ] && { [ "$STRESS_MODE" = true ] || [ "${#TESTS[@]}" -gt 0 ]; }; then
+    echo "錯誤: -s 是互動模式，不能和 -t、-p、-r 一起用"
+    exit 1
 fi
 
 # 依容器數平分資源，避免多個容器互相搶 CPU 造成假的逾時
@@ -262,6 +268,13 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
         CMD_ARGS+=(-Pkafka.test.run.flaky=true)
         echo "🔎 ${FLAKY_YES[*]} 有 @Flaky，自動加上 -Pkafka.test.run.flaky=true"
     fi
+elif [ "$SHELL_MODE" = false ]; then
+    # 沒指定測試就跑完整測試。--continue 讓某個 module 失敗後其他 module 照跑
+    CMD_ARGS=(./gradlew test --continue)
+    # 只有跑一次時才重試：壓力測試就是要抓不穩定的測試，重試會把它蓋掉
+    if [ "$STRESS_MODE" = false ]; then
+        CMD_ARGS+=("-PmaxTestRetries=$FULL_TEST_RETRIES" "-PmaxTestRetryFailures=$FULL_TEST_RETRY_FAILURES")
+    fi
 fi
 
 # ==========================================
@@ -284,10 +297,7 @@ fi
 # 6. 組出容器內要執行的指令
 # ==========================================
 RUN_CMD=""
-if [ "${#CMD_ARGS[@]}" -eq 1 ]; then
-    # 只有一個參數時當成完整的 shell 指令，可以包含 && 或 | 等語法
-    RUN_CMD="${CMD_ARGS[0]}"
-elif [ "${#CMD_ARGS[@]}" -gt 1 ]; then
+if [ "${#CMD_ARGS[@]}" -gt 0 ]; then
     # 重複執行 gradle 時必須強制重跑測試，否則第二輪起測試會被視為 up-to-date 而跳過。
     # 在每個測試 task 後面加 --rerun 只重跑該 task；--rerun-tasks 會連編譯都重來，每輪慢很多
     if [ "$ROUNDS" -gt 1 ] && [[ "${CMD_ARGS[0]}" == *gradlew ]] \
@@ -315,6 +325,12 @@ elif [ "${#CMD_ARGS[@]}" -gt 1 ]; then
     RUN_CMD=$(printf '%q ' "${CMD_ARGS[@]}")
 fi
 
+# 把測試報告打包到 /out，容器結束後工作區就不見了
+PACK_REPORTS="if [ -d /out ]; then
+    find . -type d \\( -path '*/build/reports/tests' -o -path '*/build/test-results' \\) -print0 2>/dev/null \\
+      | tar --null -czf /out/reports.tar.gz -T - 2>/dev/null
+  fi"
+
 if [ "$STRESS_MODE" = true ]; then
     RUN_CMD="I=0
 while [ \$I -lt $ROUNDS ] && { $RUN_CMD
@@ -324,13 +340,16 @@ while [ \$I -lt $ROUNDS ] && { $RUN_CMD
 done
 if [ \$I -lt $ROUNDS ]; then
   echo \"STRESS FAILED in run \$(( I + 1 ))\"
-  if [ -d /out ]; then
-    find . -type d \\( -path '*/build/reports/tests' -o -path '*/build/test-results' \\) -print0 2>/dev/null \\
-      | tar --null -czf /out/reports.tar.gz -T - 2>/dev/null
-  fi
+  $PACK_REPORTS
   exit 1
 fi
 echo \"STRESS PASSED: \$I runs\""
+elif [ -n "$RUN_CMD" ]; then
+    # 只跑一次時不論成敗都留報告：通過的那次也看得出哪些測試是重試後才過的
+    RUN_CMD="$RUN_CMD
+RC=\$?
+  $PACK_REPORTS
+exit \$RC"
 fi
 
 # ==========================================
@@ -390,24 +409,75 @@ run_container() {
       "
 }
 
-# 互動模式，或只執行一次指令：直接在前景跑一個容器
-if [ "$STRESS_MODE" = false ]; then
-    if [ -z "$RUN_CMD" ] && ! { [ -t 0 ] && [ -t 1 ]; }; then
-        echo "錯誤: 沒有終端機時必須用 '-- 指令' 指定要執行的內容"
+# 互動模式：直接在前景跑一個容器，不留 log
+if [ "$SHELL_MODE" = true ]; then
+    if ! { [ -t 0 ] && [ -t 1 ]; }; then
+        echo "錯誤: -s 需要終端機"
         exit 1
     fi
-    [ "${#TESTS[@]}" -gt 0 ] && echo "🧪 指令: ${CMD_ARGS[*]}"
     run_container "" ""
     exit $?
 fi
 
-# ==========================================
-# 8. 壓力測試：同時開多個容器並回報進度
-# ==========================================
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 LOG_DIR="$LOG_ROOT/$RUN_ID"
 mkdir -p "$LOG_DIR"
 
+# 從 gradle 的輸出整理出失敗的測試。同一個測試先 FAILED 後來又 PASSED 就是重試後才過的
+# 輸出兩種行: "flaky <測試>" 和 "failed <測試>"
+test_outcomes() {
+    awk '
+        / > .* (PASSED|FAILED)$/ && !/^> Task / {
+            status = $NF
+            name = $0
+            sub(/ (PASSED|FAILED)$/, "", name)
+            sub(/^.*Gradle Test Executor [0-9]+ > /, "", name)
+            if (status == "FAILED") failed[name] = 1; else passed[name] = 1
+        }
+        END {
+            for (n in failed) print ((n in passed) ? "flaky " : "failed ") n
+        }
+    ' "$1" | sort
+}
+
+# ==========================================
+# 8. 只跑一次：輸出同時顯示在終端機並寫進 log
+# ==========================================
+if [ "$STRESS_MODE" = false ]; then
+    NAME="test-kafka-$RUN_ID"
+    LOG_FILE="$LOG_DIR/run-1.log"
+    trap 'trap "" INT TERM; podman stop -t 0 "$NAME" &> /dev/null; echo ""; echo "🛑 已中斷，log 保留在 $LOG_FILE"; exit 130' INT TERM
+
+    echo "📂 專案目錄: $PROJECT_DIR"
+    echo "📝 log: $LOG_FILE"
+    echo "🧪 指令: ${CMD_ARGS[*]}"
+    run_container "$NAME" "$LOG_DIR/run-1" < /dev/null 2>&1 | tee "$LOG_FILE"
+    code="${PIPESTATUS[0]}"
+
+    echo "---------------------------------------------------"
+    mapfile -t flaky < <(test_outcomes "$LOG_FILE" | sed -n 's/^flaky //p')
+    mapfile -t broken < <(test_outcomes "$LOG_FILE" | sed -n 's/^failed //p')
+    if [ "${#flaky[@]}" -gt 0 ]; then
+        echo "⚠️  ${#flaky[@]} 個測試重試後才通過:"
+        printf '     %s\n' "${flaky[@]}"
+    fi
+    if [ "${#broken[@]}" -gt 0 ]; then
+        echo "❌ ${#broken[@]} 個測試失敗:"
+        printf '     %s\n' "${broken[@]}"
+    fi
+    if [ "$code" = 0 ]; then
+        echo "🎉 通過"
+    else
+        echo "💥 失敗 (結束碼 $code)"
+    fi
+    echo "📝 log: $LOG_FILE"
+    [ -f "$LOG_DIR/run-1/reports.tar.gz" ] && echo "📊 測試報告: $LOG_DIR/run-1/reports.tar.gz"
+    exit "$code"
+fi
+
+# ==========================================
+# 9. 壓力測試：同時開多個容器並回報進度
+# ==========================================
 NAMES=()
 PIDS=()
 cleanup() {
