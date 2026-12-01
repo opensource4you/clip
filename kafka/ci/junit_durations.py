@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""讀 Gradle 的 JUnit XML，輸出各測試 class 和 method 的耗時（CSV），給 results 分支用。
+"""讀 Gradle 的 JUnit XML，輸出各測試 class 和 method 的耗時（CSV），給 publish-results workflow 用。
 
 用法:
   junit_durations.py <kafka 目錄> <輸出目錄> [--top-methods N]

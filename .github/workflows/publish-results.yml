@@ -1,10 +1,10 @@
-# 把 kafka-junit 和 kafka-e2e 的結果（失敗/flaky 清單、各測試的耗時）推到 results 分支，不用登入就讀得到
-# （artifact 要登入才能下載）。junit 放在 junit/<run number>/，e2e 放在 e2e/<run number>/。
-# 另開一個 workflow：跑測試的 job 會執行任意帳號的 kafka 程式碼，不給它寫入權限；這裡只讀 artifact 裡的報告。
-# 觸發：kafka-junit 或 kafka-e2e 跑完自動觸發；也可以手動填 run id 補發舊的 run（artifact 還沒過期才行）。
+# 把 kafka-junit 和 kafka-e2e 的結果（失敗/flaky 清單、各測試的耗時）整理後印在這個 job 的 log 裡，
+# 不用下載 artifact 就能看哪些測試失敗、哪些太慢。
+# 另開一個 workflow 而不是測試 job 裡的一步，是為了能對已經跑完的 run 補做。
+# 觸發：kafka-junit 或 kafka-e2e 跑完自動觸發；也可以手動填 run id 補做舊的 run（artifact 還沒過期才行）。
 
 name: publish-results
-run-name: "publish results (run ${{ inputs.run_id || github.event.workflow_run.id }})"
+run-name: "results (run ${{ inputs.run_id || github.event.workflow_run.id }})"
 
 on:
   workflow_run:
@@ -17,10 +17,8 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
   actions: read
-
-concurrency: results-branch
 
 jobs:
   publish:
@@ -80,24 +78,14 @@ jobs:
             done
           fi
           jq -r '"run: \(.html_url)", "title: \(.display_title)", "result: \(.conclusion)", "started: \(.run_started_at)", "finished: \(.updated_at)"' run.json > "$dir/run.txt"
-          cat "$dir/run.txt"; ls -la "$dir"
+          echo "DIR=$dir" >> "$GITHUB_ENV"
 
-      - name: Push to results branch
+      - name: Print results
         run: |
-          git init -q pub && cd pub
-          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}"
-          if git fetch -q --depth=1 origin results; then
-            git switch -q -c results FETCH_HEAD
-          else
-            git switch -q --orphan results
-          fi
-          cp -r ../files/. .
-          # <kind>/latest 是最新一次 run 的副本，方便用固定路徑讀；補發舊的 run 時不動它
-          newest=$(ls "$KIND" | grep -E '^[0-9]+$' | sort -n | tail -1)
-          rm -rf "$KIND/latest" && cp -r "$KIND/${newest}" "$KIND/latest"
-          git add -A
-          if git diff --cached --quiet; then echo "沒有變更"; exit 0; fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "kafka-${KIND} #${RUN_NUMBER} (run ${RUN_ID})"
-          git push -q origin results
-          echo "結果：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/tree/results/${KIND}/${RUN_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
+          cd "$DIR"
+          for f in run.txt summary.md failed.txt flaky.txt tests.csv classes.csv methods.csv report-*.txt; do
+            [ -f "$f" ] || continue
+            echo "::group::$f"
+            cat "$f"
+            echo "::endgroup::"
+          done
