@@ -99,10 +99,11 @@ jobs:
         continue-on-error: true
         run: |
           set -uo pipefail
-          # 每個測試 fork 最多 3G heap（core），加上 metaspace、thread stack 和 native memory 抓 4G，
-          # 再留 8G 給 Gradle daemon、編譯和系統。抓 3G 時 62G 的機器開 18 個 fork，跑 JDK 25 會被 OOM killer 砍掉
+          # 每個測試 fork 最多 3G heap（core），加上 metaspace、thread stack 和 native memory，抓 5G，
+          # 再留 8G 給 Gradle daemon、編譯和系統。抓 3G（18 個 fork）和 4G（13 個 fork）時，
+          # 62G 的機器跑 JDK 25 都會把 Gradle daemon 弄死
           mem_gb=$(free -g | awk '/^Mem:/{print $2}')
-          forks=$(( (mem_gb - 8) / 4 ))
+          forks=$(( (mem_gb - 8) / 5 ))
           (( forks > $(nproc) )) && forks=$(nproc)
           # 上限 16：32 核 125G 的機器開 29 個 fork 沒有比 13 個快，對時間敏感的整合測試反而大量 timeout
           (( forks > 16 )) && forks=16
