@@ -1,14 +1,6 @@
 # kafka/
 
-## ci/ — GitHub Actions 用（`.github/workflows/kafka-*.yml`）
-
-| 檔案 | 用途 |
-|---|---|
-| `check_gradle_command.sh` | 檢查 workflow 輸入的 Gradle 指令只含 task、`--tests`、`-P`、少數 flag |
-| `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
-| `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY` |
-
-## local/ — 本機工具
+本機工具。GitHub Actions 用的腳本在 [`.github/scripts/kafka/`](../.github/scripts/kafka/)。
 
 | 檔案 | 用途 |
 |---|---|

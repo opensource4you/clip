@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: clip
-          sparse-checkout: kafka
+          sparse-checkout: .github/scripts/kafka
 
       - name: Validate inputs
         run: |
@@ -103,7 +103,7 @@ jobs:
             echo "- result: **${{ steps.tests.outcome }}**"
             echo
             # 統計和失敗/flaky 的測試；完整報告在 artifact
-            python3 ../clip/kafka/ci/ducktape_summary.py results ../e2e.log
+            python3 ../clip/.github/scripts/kafka/ducktape_summary.py results ../e2e.log
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Archive results
