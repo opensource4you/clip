@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""讀 ducktape 的 report.json，輸出每個測試的狀態和耗時（CSV），給 results 分支用。
+"""讀 ducktape 的 report.json，輸出每個測試的狀態和耗時（CSV），給 publish-results workflow 用。
 
 用法: ducktape_durations.py <kafka/results 目錄> <輸出檔>
 
