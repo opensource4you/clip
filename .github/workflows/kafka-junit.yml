@@ -7,7 +7,7 @@
 # Runner 設定見 .github/self-hosted-runner.md
 
 name: kafka-junit
-run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})"
+run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})${{ inputs.fork_divisor != '1' && format(' forks=workers/{0}', inputs.fork_divisor) || '' }}"
 
 on:
   workflow_dispatch:
@@ -38,6 +38,10 @@ on:
         type: boolean
         default: false
 
+      fork_divisor:
+        description: 每個模組最多用掉幾分之一的 worker（1 = 一個模組可以佔滿；2 = 最多一半，讓多個模組同時前進）
+        default: "1"
+
 permissions:
   contents: read
 
@@ -52,6 +56,7 @@ jobs:
       RETRIES: ${{ inputs.retries }}
       FLAKY: ${{ inputs.flaky }}
       JDK: ${{ inputs.jdk }}
+      FORK_DIVISOR: ${{ inputs.fork_divisor }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,6 +67,7 @@ jobs:
         run: |
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
+          [[ "$FORK_DIVISOR" =~ ^[1-9][0-9]?$ ]] || { echo "::error::bad fork_divisor"; exit 1; }
           case "$SUITE" in
             all)     tasks="test" ;;
             core)    tasks="core:test" ;;
@@ -111,7 +117,10 @@ jobs:
           # maxParallelForks 只限制「一個模組」的 test task。Kafka 開了 org.gradle.parallel，多個模組會同時跑，
           # 全部加起來的上限是 Gradle 的 max-workers（預設等於核心數）。所以兩個都要設，
           # 不然 32 核的機器不管 fork 設多少，最多都會有 32 個測試 JVM
-          echo "cpu $(nproc), mem ${mem_gb}G -> maxParallelForks=$forks, max-workers=$forks"
+          workers=$forks
+          forks=$(( workers / FORK_DIVISOR ))
+          (( forks < 1 )) && forks=1
+          echo "cpu $(nproc), mem ${mem_gb}G -> max-workers=$workers, maxParallelForks=$forks"
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
           EXTRA=""
           [[ "$FLAKY" == "true" ]] && EXTRA="-Pkafka.test.run.flaky=true"
@@ -119,7 +128,7 @@ jobs:
           read -ra tasks <<< "$TASKS"
           read -ra extra <<< "$EXTRA"
           cd kafka
-          ./gradlew --continue --max-workers="$forks" \
+          ./gradlew --continue --max-workers="$workers" \
             -PmaxParallelForks="$forks" \
             -PmaxTestRetries="$RETRIES" -PmaxTestRetryFailures=10 \
             -x spotbugsMain -x spotbugsTest \
