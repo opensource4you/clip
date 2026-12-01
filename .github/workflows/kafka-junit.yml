@@ -108,7 +108,10 @@ jobs:
           # 上限 16：32 核 125G 的機器開 29 個 fork 沒有比 13 個快，對時間敏感的整合測試反而大量 timeout
           (( forks > 16 )) && forks=16
           (( forks < 1 )) && forks=1
-          echo "cpu $(nproc), mem ${mem_gb}G -> maxParallelForks=$forks"
+          # maxParallelForks 只限制「一個模組」的 test task。Kafka 開了 org.gradle.parallel，多個模組會同時跑，
+          # 全部加起來的上限是 Gradle 的 max-workers（預設等於核心數）。所以兩個都要設，
+          # 不然 32 核的機器不管 fork 設多少，最多都會有 32 個測試 JVM
+          echo "cpu $(nproc), mem ${mem_gb}G -> maxParallelForks=$forks, max-workers=$forks"
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
           EXTRA=""
           [[ "$FLAKY" == "true" ]] && EXTRA="-Pkafka.test.run.flaky=true"
@@ -116,7 +119,7 @@ jobs:
           read -ra tasks <<< "$TASKS"
           read -ra extra <<< "$EXTRA"
           cd kafka
-          ./gradlew --continue \
+          ./gradlew --continue --max-workers="$forks" \
             -PmaxParallelForks="$forks" \
             -PmaxTestRetries="$RETRIES" -PmaxTestRetryFailures=10 \
             -x spotbugsMain -x spotbugsTest \
