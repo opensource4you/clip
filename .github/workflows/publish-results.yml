@@ -1,0 +1,103 @@
+# 把 kafka-junit 和 kafka-e2e 的結果（失敗/flaky 清單、各測試的耗時）推到 results 分支，不用登入就讀得到
+# （artifact 要登入才能下載）。junit 放在 junit/<run number>/，e2e 放在 e2e/<run number>/。
+# 另開一個 workflow：跑測試的 job 會執行任意帳號的 kafka 程式碼，不給它寫入權限；這裡只讀 artifact 裡的報告。
+# 觸發：kafka-junit 或 kafka-e2e 跑完自動觸發；也可以手動填 run id 補發舊的 run（artifact 還沒過期才行）。
+
+name: publish-results
+run-name: "publish results (run ${{ inputs.run_id || github.event.workflow_run.id }})"
+
+on:
+  workflow_run:
+    workflows: [kafka-junit, kafka-e2e]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: kafka-junit 或 kafka-e2e 的 run id（網址 /actions/runs/ 後面那串數字）
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency: results-branch
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: clip
+          sparse-checkout: kafka
+          persist-credentials: false
+
+      - name: Look up the run
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad run id"; exit 1; }
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" > run.json
+          case "$(jq -r .path run.json)" in
+            .github/workflows/kafka-junit.yml*) kind=junit; artifact=junit-test-results ;;
+            .github/workflows/kafka-e2e.yml*)   kind=e2e;   artifact=e2e-results ;;
+            *) echo "::error::不是 kafka-junit 或 kafka-e2e 的 run"; exit 1 ;;
+          esac
+          {
+            echo "KIND=$kind"
+            echo "ARTIFACT=$artifact"
+            echo "RUN_NUMBER=$(jq -r .run_number run.json)"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: out
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Build result files
+        run: |
+          dir="$PWD/files/${KIND}/${RUN_NUMBER}"
+          mkdir -p "$dir"
+          if [[ "$KIND" == junit ]]; then
+            mkdir kafka && tar -xzf out/test-results.tgz -C kafka
+            python3 clip/kafka/ci/junit_durations.py kafka "$dir"
+            python3 clip/kafka/ci/junit_failures.py kafka > "$dir/failed.txt" || true
+            python3 clip/kafka/ci/junit_failures.py kafka --flaky > "$dir/flaky.txt" || true
+          else
+            # artifact 裡是 kafka/results.zip（整個 results 目錄）和 e2e.log；測試根本沒跑起來時沒有 zip
+            mkdir e2e
+            [ -f out/kafka/results.zip ] && unzip -q out/kafka/results.zip -d e2e
+            python3 clip/kafka/ci/ducktape_durations.py e2e/results "$dir/tests.csv"
+            python3 clip/kafka/ci/ducktape_summary.py e2e/results out/e2e.log > "$dir/summary.md"
+            # ducktape 自己的文字報告（每個測試的狀態、耗時和錯誤訊息）
+            for r in e2e/results/*/report.txt; do
+              [ -f "$r" ] && [ ! -L "$(dirname "$r")" ] && cp "$r" "$dir/report-$(basename "$(dirname "$r")").txt"
+            done
+          fi
+          jq -r '"run: \(.html_url)", "title: \(.display_title)", "result: \(.conclusion)", "started: \(.run_started_at)", "finished: \(.updated_at)"' run.json > "$dir/run.txt"
+          cat "$dir/run.txt"; ls -la "$dir"
+
+      - name: Push to results branch
+        run: |
+          git init -q pub && cd pub
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}"
+          if git fetch -q --depth=1 origin results; then
+            git switch -q -c results FETCH_HEAD
+          else
+            git switch -q --orphan results
+          fi
+          cp -r ../files/. .
+          # <kind>/latest 是最新一次 run 的副本，方便用固定路徑讀；補發舊的 run 時不動它
+          newest=$(ls "$KIND" | grep -E '^[0-9]+$' | sort -n | tail -1)
+          rm -rf "$KIND/latest" && cp -r "$KIND/${newest}" "$KIND/latest"
+          git add -A
+          if git diff --cached --quiet; then echo "沒有變更"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "kafka-${KIND} #${RUN_NUMBER} (run ${RUN_ID})"
+          git push -q origin results
+          echo "結果：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/tree/results/${KIND}/${RUN_NUMBER}" >> "$GITHUB_STEP_SUMMARY"
