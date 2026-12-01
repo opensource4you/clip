@@ -2,7 +2,7 @@
 
 `kafka-junit` 和 `kafka-e2e` 都跑在社群 VM 上。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
 
-同一組測試反覆跑很多次、看穩不穩定，用本機的 `kafka/local/test-kafka.sh`（`-p`、`-r`、`-t`），不經過 workflow。
+同一組測試反覆跑很多次、看穩不穩定，用本機的 `kafka/test-kafka.sh`（`-p`、`-r`、`-t`），不經過 workflow。
 
 runner 有兩種形式：kafka-junit 用「一次性容器」，kafka-e2e 的 runner 直接裝在 host 上。
 

@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: clip
-          sparse-checkout: kafka
+          sparse-checkout: .github/scripts/kafka
           persist-credentials: false
 
       - name: Look up the run
@@ -63,15 +63,15 @@ jobs:
           mkdir -p "$dir"
           if [[ "$KIND" == junit ]]; then
             mkdir kafka && tar -xzf out/test-results.tgz -C kafka
-            python3 clip/kafka/ci/junit_durations.py kafka "$dir"
-            python3 clip/kafka/ci/junit_failures.py kafka > "$dir/failed.txt" || true
-            python3 clip/kafka/ci/junit_failures.py kafka --flaky > "$dir/flaky.txt" || true
+            python3 clip/.github/scripts/kafka/junit_durations.py kafka "$dir"
+            python3 clip/.github/scripts/kafka/junit_failures.py kafka > "$dir/failed.txt" || true
+            python3 clip/.github/scripts/kafka/junit_failures.py kafka --flaky > "$dir/flaky.txt" || true
           else
             # artifact 裡是 kafka/results.zip（整個 results 目錄）和 e2e.log；測試根本沒跑起來時沒有 zip
             mkdir e2e
             [ -f out/kafka/results.zip ] && unzip -q out/kafka/results.zip -d e2e
-            python3 clip/kafka/ci/ducktape_durations.py e2e/results "$dir/tests.csv"
-            python3 clip/kafka/ci/ducktape_summary.py e2e/results out/e2e.log > "$dir/summary.md"
+            python3 clip/.github/scripts/kafka/ducktape_durations.py e2e/results "$dir/tests.csv"
+            python3 clip/.github/scripts/kafka/ducktape_summary.py e2e/results out/e2e.log > "$dir/summary.md"
             # ducktape 自己的文字報告（每個測試的狀態、耗時和錯誤訊息）
             for r in e2e/results/*/report.txt; do
               [ -f "$r" ] && [ ! -L "$(dirname "$r")" ] && cp "$r" "$dir/report-$(basename "$(dirname "$r")").txt"

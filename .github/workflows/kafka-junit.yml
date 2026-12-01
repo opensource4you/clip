@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: clip
-          sparse-checkout: kafka
+          sparse-checkout: .github/scripts/kafka
 
       - name: Validate inputs
         run: |
@@ -72,7 +72,7 @@ jobs:
             tools)   tasks="tools:test shell:test trogdor:test" ;;
             *) echo "::error::未知的 suite：$SUITE"; exit 1 ;;
           esac
-          bash clip/kafka/ci/check_gradle_command.sh "./gradlew $tasks"
+          bash clip/.github/scripts/kafka/check_gradle_command.sh "./gradlew $tasks"
           echo "TASKS=$tasks" >> "$GITHUB_ENV"
           echo "runner: $RUNNER_NAME"
 
@@ -132,7 +132,7 @@ jobs:
             echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${JDK}\`"
             [[ "$FLAKY" == "true" ]] && echo "- 只跑 \`@Flaky\` 的測試（\`-Pkafka.test.run.flaky=true\`）"
             echo "- result: **${{ steps.tests.outcome }}**"
-            python3 clip/kafka/ci/junit_failures.py kafka --summary
+            python3 clip/.github/scripts/kafka/junit_failures.py kafka --summary
             # Gradle 失敗但不是測試失敗（checkstyle、編譯、測試 JVM 掛掉…）時，XML 裡看不到原因，從 log 撈出來
             if [ -f out/gradle.log ] && grep -q '^\* What went wrong:' out/gradle.log; then
               echo "### Gradle 錯誤"
