@@ -130,6 +130,14 @@ jobs:
             (cd kafka && ./tests/docker/ducker-ak down -f) || true
           fi
 
+      # 結果已經上傳成 artifact，不要留在 VM 上；ducker-ak image 每個 commit 一個，不清會一直累積
+      # （一個 runner 同時只跑一個 job，所以把所有 ducker-ak image 都刪掉也安全）
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf kafka/results kafka/results.zip e2e.log
+          docker images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r docker image rm -f || true
+
       - name: Mark failed
         if: steps.tests.outcome == 'failure'
         run: exit 1

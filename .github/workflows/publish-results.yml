@@ -68,8 +68,9 @@ jobs:
             python3 clip/.github/scripts/kafka/junit_failures.py kafka --flaky > "$dir/flaky.txt" || true
           else
             # artifact 裡是 kafka/results.zip（整個 results 目錄）和 e2e.log；測試根本沒跑起來時沒有 zip
+            # 只解出 report.json / report.txt：整包解開（各節點的 log）會塞爆 GitHub-hosted runner 的磁碟
             mkdir e2e
-            [ -f out/kafka/results.zip ] && unzip -q out/kafka/results.zip -d e2e
+            [ -f out/kafka/results.zip ] && unzip -q -W out/kafka/results.zip 'results/*/report.json' 'results/*/report.txt' -x 'results/latest/*' -d e2e
             python3 clip/.github/scripts/kafka/ducktape_durations.py e2e/results "$dir/tests.csv"
             python3 clip/.github/scripts/kafka/ducktape_summary.py e2e/results out/e2e.log > "$dir/summary.md"
             # ducktape 自己的文字報告（每個測試的狀態、耗時和錯誤訊息）
