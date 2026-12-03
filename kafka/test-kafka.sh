@@ -510,6 +510,10 @@ completed() {
     grep -c '^Completed run: ' "$LOG_DIR/run-$1.log" 2>/dev/null || true
 }
 
+stress_failed() {
+    grep -q '^STRESS FAILED in run ' "$LOG_DIR/run-$1.log" 2>/dev/null
+}
+
 # 每 2 秒檢查一次容器有沒有結束，每 $INTERVAL 秒印一次進度。
 # 任何一個容器失敗就把其他容器都停掉：失敗一次就要去看 log 了，不用等其他容器跑完
 declare -A EXIT_CODE=()
@@ -526,17 +530,29 @@ while :; do
         fi
         wait "$pid"
         EXIT_CODE[$i]=$?
-        if [ "${EXIT_CODE[$i]}" -ne 0 ] && [ "$ABORTED" = false ]; then
+        if [ "${EXIT_CODE[$i]}" -ne 0 ]; then
             ABORTED=true
             echo "[$(date +%H:%M:%S)]  #$i 失敗，停止其他容器..."
+            # 已經印出 STRESS FAILED 的容器正在打包測試報告，讓它自己跑完，只停掉其他的
+            to_stop=()
             for j in $(seq 1 "$PARALLEL"); do
-                # 還沒結束的才是被我們停掉的，記成 stopped 和真正的失敗區分
-                if [ -z "${EXIT_CODE[$j]:-}" ] && kill -0 "${PIDS[$((j-1))]}" 2>/dev/null; then
-                    EXIT_CODE[$j]=stopped
-                fi
+                [ -n "${EXIT_CODE[$j]:-}" ] && continue
+                stress_failed "$j" || to_stop+=("${NAMES[$((j-1))]}")
             done
-            podman stop -t 0 "${NAMES[@]}" &> /dev/null
-            wait
+            [ "${#to_stop[@]}" -gt 0 ] && podman stop -t 0 "${to_stop[@]}" &> /dev/null
+            # 逐一 wait 收回每個容器的結束碼。不能用不帶參數的 wait：它會把子行程全部收掉，
+            # 之後再 wait 某個 pid 就會出現「不是目前 shell 的子行程」，結束碼變成 127
+            for j in $(seq 1 "$PARALLEL"); do
+                [ -n "${EXIT_CODE[$j]:-}" ] && continue
+                wait "${PIDS[$((j-1))]}"
+                code=$?
+                # 被停掉之前就已經失敗的，log 裡會有 STRESS FAILED，算真正的失敗；其餘的才是被我們中止的
+                if [ "$code" -ne 0 ] && ! stress_failed "$j"; then
+                    code=stopped
+                fi
+                EXIT_CODE[$j]=$code
+            done
+            break
         fi
     done
     [ "$ABORTED" = true ] && break
