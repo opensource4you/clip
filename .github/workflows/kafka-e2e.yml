@@ -20,10 +20,10 @@ on:
         default: tests/kafkatest/tests/tools
         required: false
       jdk:
-        description: eclipse-temurin 映像檔 tag
+        description: ducker 容器的 JDK。auto 照分支 ducker-ak 的 default_jdk（3.9 是 JDK 8），其他是 eclipse-temurin 映像檔 tag
         type: choice
-        options: [17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
-        default: 17-jdk-jammy
+        options: [auto, 17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
+        default: auto
 
 permissions:
   contents: read
@@ -36,12 +36,19 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
-      jdk_version: docker.io/library/eclipse-temurin:${{ inputs.jdk }}
+      # trunk 和 4.2 以後的 ducker-ak 看這個變數直接用 podman，不會經過下面的 docker shim
+      CONTAINER_RUNTIME: podman
     steps:
       - uses: actions/checkout@v7
         with:
           path: clip
           sparse-checkout: .github/scripts/kafka
+
+      - name: Docker shim
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 755 clip/.github/scripts/kafka/docker-shim.sh "$RUNNER_TEMP/bin/docker"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Validate inputs
         run: |
@@ -67,6 +74,33 @@ jobs:
           # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
+
+      # host 上的 JDK 25 要 Gradle 9.1 以後才能跑。
+      # podman 沒有 TTY 時解析不了短名稱，所以沒寫 registry 的映像檔要補上 docker.io/library/
+      - name: Pick JDKs
+        working-directory: kafka
+        env:
+          JDK: ${{ inputs.jdk }}
+        run: |
+          gradle=$(sed -n 's/^distributionUrl=.*gradle-\([0-9][0-9.]*\)-.*/\1/p' gradle/wrapper/gradle-wrapper.properties)
+          echo "gradle wrapper: ${gradle:-unknown}"
+          if [ "$(printf '%s\n' "$gradle" 9.1 | sort -V | head -n1)" != 9.1 ]; then
+            echo "BUILD_JDK=21" >> "$GITHUB_ENV"
+          fi
+          if [ "$JDK" = auto ]; then
+            image=$(sed -n 's/^default_jdk="\(.*\)"$/\1/p' tests/docker/ducker-ak)
+            [ -n "$image" ] || { echo "::error::no default_jdk in tests/docker/ducker-ak, pick a jdk other than auto"; exit 1; }
+          else
+            image="eclipse-temurin:$JDK"
+          fi
+          [[ "$image" == */* ]] || image="docker.io/library/$image"
+          echo "jdk_version=$image" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        if: env.BUILD_JDK != ''
+        with:
+          distribution: temurin
+          java-version: ${{ env.BUILD_JDK }}
 
       - name: Build
         working-directory: kafka
@@ -136,7 +170,7 @@ jobs:
         if: always()
         run: |
           rm -rf kafka/results kafka/results.zip e2e.log
-          docker images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r docker image rm -f || true
+          podman images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r podman image rm -f || true
 
       - name: Mark failed
         if: steps.tests.outcome == 'failure'
