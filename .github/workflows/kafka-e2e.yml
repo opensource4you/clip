@@ -68,6 +68,22 @@ jobs:
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
 
+      # host 上的 JDK 25 要 Gradle 9.1 以後才能跑。
+      - name: Pick build JDK
+        working-directory: kafka
+        run: |
+          gradle=$(sed -n 's/^distributionUrl=.*gradle-\([0-9][0-9.]*\)-.*/\1/p' gradle/wrapper/gradle-wrapper.properties)
+          echo "gradle wrapper: ${gradle:-unknown}"
+          if [ "$(printf '%s\n' "$gradle" 9.1 | sort -V | head -n1)" != 9.1 ]; then
+            echo "BUILD_JDK=21" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-java@v6
+        if: env.BUILD_JDK != ''
+        with:
+          distribution: temurin
+          java-version: ${{ env.BUILD_JDK }}
+
       - name: Build
         working-directory: kafka
         run: ./gradlew clean build -x test --build-cache

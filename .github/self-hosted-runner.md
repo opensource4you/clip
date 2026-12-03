@@ -54,7 +54,8 @@ workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 - e2e：git、python3、zip、podman（rootless 即可），加上 host 上的 JDK（含 `javac`），因為 build 是在 host 上跑 `./gradlew`。
   - 新版 Kafka 的 ducker-ak 會自動偵測 docker 或 podman，trunk 用 podman 就能跑。
     較舊的分支可能只支援 docker。
-  - Host 上的 JDK 版本決定能 build 哪些分支，例如 JDK 25 可以 build trunk，但舊分支的 Gradle 可能不支援。
+  - Host 上的 JDK 25 可以 build 4.2 以後的分支。3.9 到 4.1 的 Gradle 太舊，不能在 JDK 25 上跑，
+    workflow 會用 `actions/setup-java` 另外裝 JDK 21 來 build。
 
 ## specula
 
