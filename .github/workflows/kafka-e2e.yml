@@ -136,7 +136,7 @@ jobs:
         if: always()
         run: |
           rm -rf kafka/results kafka/results.zip e2e.log
-          docker images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r docker image rm -f || true
+          podman images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r podman image rm -f || true
 
       - name: Mark failed
         if: steps.tests.outcome == 'failure'
