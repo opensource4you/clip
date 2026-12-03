@@ -486,7 +486,11 @@ cleanup() {
     echo ""
     echo "🛑 收到中斷，正在停止容器 (需要幾秒)..."
     podman stop -t 0 "${NAMES[@]}" &> /dev/null
-    wait
+    # 逐一 wait 自己啟動的容器。不帶參數的 wait 碰到已經收掉的 pid 會一直印
+    # 「不是目前 shell 的子行程」並無限重試，而這裡又忽略了 Ctrl+C，會卡死
+    for pid in "${PIDS[@]}"; do
+        wait "$pid" 2>/dev/null
+    done
     echo "✅ 已停止，log 保留在 $LOG_DIR"
     exit 130
 }
