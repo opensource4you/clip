@@ -5,6 +5,7 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | 檔案 | 用途 |
 |---|---|
 | `check_gradle_command.sh` | 檢查 workflow 輸入的 Gradle 指令只含 task、`--tests`、`-P`、少數 flag |
+| `docker-shim.sh` | kafka-e2e 把它裝成 PATH 裡的 `docker`，讓只會呼叫 docker 的 ducker-ak（3.9 到 4.1）改用 podman |
 | `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
 | `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY` |
 | `junit_durations.py` | 讀 JUnit XML，輸出各 class 和 method 的耗時（CSV），`publish-results` 用 |

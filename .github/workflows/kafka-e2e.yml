@@ -37,11 +37,19 @@ jobs:
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
       jdk_version: docker.io/library/eclipse-temurin:${{ inputs.jdk }}
+      # trunk 和 4.2 以後的 ducker-ak 看這個變數直接用 podman，不會經過下面的 docker shim
+      CONTAINER_RUNTIME: podman
     steps:
       - uses: actions/checkout@v7
         with:
           path: clip
           sparse-checkout: .github/scripts/kafka
+
+      - name: Docker shim
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m 755 clip/.github/scripts/kafka/docker-shim.sh "$RUNNER_TEMP/bin/docker"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Validate inputs
         run: |

@@ -52,8 +52,8 @@ workflow 只管「跑什麼」（裝 JDK、抓 kafka、跑 `./gradlew`）；
 - junit（一次性容器）：host 上只要 podman（rootless）、jq、curl。
   JDK 由 workflow 的 `actions/setup-java` 裝在容器裡，其他工具在映像檔裡（`runner/Dockerfile`）。
 - e2e：git、python3、zip、podman（rootless 即可），加上 host 上的 JDK（含 `javac`），因為 build 是在 host 上跑 `./gradlew`。
-  - 新版 Kafka 的 ducker-ak 會自動偵測 docker 或 podman，trunk 用 podman 就能跑。
-    較舊的分支可能只支援 docker。
+  - 4.2 以後（含 trunk）的 ducker-ak 會自動偵測 docker 或 podman，用 podman 就能跑。
+    3.9 到 4.1 的 ducker-ak 只會呼叫 docker，workflow 用 `.github/scripts/kafka/docker-shim.sh` 轉給 podman。
   - Host 上的 JDK 25 可以 build 4.2 以後的分支。3.9 到 4.1 的 Gradle 太舊，不能在 JDK 25 上跑，
     workflow 會用 `actions/setup-java` 另外裝 JDK 21 來 build。
 
