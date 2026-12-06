@@ -21,8 +21,12 @@ DEFAULT_DIR="$HOME/project/kafka"
 LOG_ROOT="$HOME/test-kafka"
 WORK_DIR=""
 PROJECT_DIR_ARG=""
-NUM_CONTAINERS=80
-MAX_PARALLEL=10
+# 容器數和平行度沒指定時依可用記憶體計算 (見 compute_parallelism)
+NUM_CONTAINERS=""
+MAX_PARALLEL=""
+RESERVED_MB=4096    # 留給系統和 host 上的 gradle build
+MIN_CONTAINERS=14   # ducker-ak 的預設值，部分測試需要十幾個 node
+PARALLEL_CAP=10
 DEFLAKE=3
 ROUNDS=1
 EXTRA_OPTIONS=""
@@ -44,8 +48,9 @@ usage() {
     echo "                             或 ducktape 路徑 (含 / 的原樣傳給 ducktape，例如 tests/kafkatest/tests/connect)"
     echo "                             名稱對應到多個測試時全部都跑。必填，避免不小心跑完整 e2e (要好幾個小時)"
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
-    echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS，預設: $NUM_CONTAINERS)"
-    echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: $MAX_PARALLEL)"
+    echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
+    echo "                             (預設: (可用記憶體 - ${RESERVED_MB}MB) / 每個容器的記憶體上限，至少 ${MIN_CONTAINERS})"
+    echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1，最多 ${PARALLEL_CAP})"
     echo "  -o, --options <選項>       額外的 ducktape 選項，例如 -o '--no-teardown'"
     echo "  -w, --work-dir <路徑>      工作目錄 (預設: <log 根目錄>/e2e-work)"
     echo "  -l, --log-dir <路徑>       log 的根目錄 (預設: $LOG_ROOT)"
@@ -79,7 +84,7 @@ while [[ "$#" -gt 0 ]]; do
     shift
 done
 
-for value in "$ROUNDS" "$NUM_CONTAINERS" "$MAX_PARALLEL"; do
+for value in "$ROUNDS" "${NUM_CONTAINERS:-1}" "${MAX_PARALLEL:-1}"; do
     if ! [[ "$value" =~ ^[1-9][0-9]*$ ]]; then
         echo "錯誤: -r、-n、-j 必須是正整數，收到 '$value'"
         exit 1
@@ -180,7 +185,8 @@ done
 # ==========================================
 # 4. 組出 ducktape 選項
 # ==========================================
-DUCKTAPE_OPTIONS="--max-parallel $MAX_PARALLEL --compress"
+# --max-parallel 要等算出容器數後才加上
+DUCKTAPE_OPTIONS="--compress"
 if [ "$ROUNDS" -gt 1 ]; then
     # 壓力測試就是要抓不穩定的測試，deflake 會把它蓋掉
     DUCKTAPE_OPTIONS+=" --repeat $ROUNDS --exit-first"
@@ -188,6 +194,46 @@ else
     DUCKTAPE_OPTIONS+=" --deflake $DEFLAKE"
 fi
 [ -n "$EXTRA_OPTIONS" ] && DUCKTAPE_OPTIONS+=" $EXTRA_OPTIONS"
+
+# 每個容器的記憶體上限 (MB)，跟 ducker-ak 一樣看 DUCKER_RUN_MEMORY，預設 2000m
+container_mem_mb() {
+    local v="${DUCKER_RUN_MEMORY:-2000m}" n
+    n="${v%[mMgG]}"
+    [[ "$n" =~ ^[0-9]+$ ]] || { echo 2000; return; }
+    case "$v" in
+        *[gG]) echo $(( n * 1024 )) ;;
+        *) echo "$n" ;;
+    esac
+}
+
+# 依目前可用的記憶體決定容器數和平行度。要在關掉舊的 ducker 容器之後才呼叫，
+# 不然它們占的記憶體會被算成不可用。--memory 是上限不是保留，這裡用上限來估比較保守
+compute_parallelism() {
+    local avail_mb per_mb n note=""
+    if [ -f /proc/meminfo ]; then
+        avail_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))
+    else
+        avail_mb=$(( $(sysctl -n hw.memsize) / 1024 / 1024 ))
+    fi
+    per_mb=$(container_mem_mb)
+    if [ -z "$NUM_CONTAINERS" ]; then
+        n=$(( (avail_mb - RESERVED_MB) / per_mb ))
+        if [ "$n" -lt "$MIN_CONTAINERS" ]; then
+            note="，記憶體不夠，仍用最少的 ${MIN_CONTAINERS} 個 (可能 OOM)"
+            n=$MIN_CONTAINERS
+        fi
+        NUM_CONTAINERS=$n
+    else
+        note="，由 -n 指定"
+    fi
+    if [ -z "$MAX_PARALLEL" ]; then
+        MAX_PARALLEL=$(( NUM_CONTAINERS - 1 ))
+        [ "$MAX_PARALLEL" -gt "$PARALLEL_CAP" ] && MAX_PARALLEL=$PARALLEL_CAP
+        [ "$MAX_PARALLEL" -lt 1 ] && MAX_PARALLEL=1
+    fi
+    echo "🧮 可用記憶體 ${avail_mb}MB，預留 ${RESERVED_MB}MB，每個容器 ${per_mb}MB -> 容器數 ${NUM_CONTAINERS}${note}，max-parallel ${MAX_PARALLEL}"
+    DUCKTAPE_OPTIONS="--max-parallel $MAX_PARALLEL $DUCKTAPE_OPTIONS"
+}
 
 # 映像檔名稱跟著 tests/docker 的最後一個 commit，tests/docker 沒變就沿用同一個
 IMAGE_NAME="ducker-ak:$(git -C "$PROJECT_DIR" log -1 --format=%h -- tests/docker 2>/dev/null || echo local)"
@@ -246,8 +292,7 @@ trap on_interrupt INT TERM
 echo "📂 專案目錄: $PROJECT_DIR"
 echo "📦 工作目錄: $WORK_DIR"
 echo "📝 log: $LOG_FILE"
-echo "🐳 映像檔: $IMAGE_NAME，容器數: $NUM_CONTAINERS"
-echo "🧪 ducktape 選項: $DUCKTAPE_OPTIONS"
+echo "🐳 映像檔: $IMAGE_NAME"
 echo "---------------------------------------------------"
 
 # build/ 和 .gradle/ 不同步，rsync 也不會刪掉它們，第二次起 gradle 可以增量編譯。
@@ -263,6 +308,9 @@ rm -rf "$WORK_DIR/results"
 # 掛到的是別的目錄。放在 rsync 之後，第一次跑時工作目錄才有 ducker-ak 可以用
 echo "🧹 關掉已經在跑的 ducker 容器"
 down
+
+compute_parallelism
+echo "🧪 ducktape 選項: $DUCKTAPE_OPTIONS"
 
 (
     cd "$WORK_DIR" && \
