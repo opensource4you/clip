@@ -29,11 +29,13 @@ MAX_PARALLEL=""
 DEFLAKE=3
 ROUNDS=1
 EXTRA_OPTIONS=""
+FULL_BUNDLE=false
 TESTS=()
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SUMMARY_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_summary.py"
 SIZING_SH="$SCRIPT_DIR/../.github/scripts/kafka/ducker_sizing.sh"
+DIGEST_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_log_digest.py"
 
 usage() {
     echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
@@ -43,6 +45,7 @@ usage() {
     echo "把專案目錄複製到工作目錄後跑 ducktape 系統測試，本機目錄在跑的期間可以繼續改。"
     echo "只跑一次時失敗的測試會用 --deflake ${DEFLAKE} 重跑；帶 -r 是壓力測試，用 --repeat 重複跑，不 deflake，第一個失敗就停。"
     echo "結果 (results/)、log、摘要 (summary.md) 和打包檔 (e2e-bundle.tar.gz) 都存在 log 根目錄下以啟動時間命名的目錄。"
+    echo "打包檔預設只放 WARN / ERROR / FATAL 的 log (digest/)，完整的 DEBUG log 留在 results/；要整包請加 --full-bundle。"
     echo ""
     echo "選項:"
     echo "  -t, --test <測試>          要跑的測試，可重複指定，也可以用逗號或空白分開多個:"
@@ -56,6 +59,7 @@ usage() {
     echo "  -o, --options <選項>       額外的 ducktape 選項，例如 -o '--no-teardown'"
     echo "  -w, --work-dir <路徑>      工作目錄 (預設: <log 根目錄>/e2e-work)"
     echo "  -l, --log-dir <路徑>       log 的根目錄 (預設: $LOG_ROOT)"
+    echo "      --full-bundle          打包完整的 results/，而不是只有 WARN / ERROR 的 digest (檔案會很大)"
     echo "  -h, --help                 顯示此幫助訊息"
     echo ""
     echo "範例:"
@@ -80,6 +84,7 @@ while [[ "$#" -gt 0 ]]; do
         -o|--options) EXTRA_OPTIONS="$2"; shift ;;
         -w|--work-dir) WORK_DIR="$2"; shift ;;
         -l|--log-dir) LOG_ROOT="$2"; shift ;;
+        --full-bundle) FULL_BUNDLE=true ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "錯誤: 不認得的選項 '$1'"; usage; exit 1 ;;
         *) PROJECT_DIR_ARG="$1" ;;
@@ -264,7 +269,16 @@ collect() {
     fi
     local parts=(run.log)
     [ -f "$LOG_DIR/summary.md" ] && parts+=(summary.md)
-    [ -d "$LOG_DIR/results" ] && parts+=(results)
+    if [ -d "$LOG_DIR/results" ]; then
+        # 完整的 results 動輒幾百 MB (connect 測試的 worker 是 DEBUG)，預設只打包 WARN / ERROR 的 digest；
+        # digest 失敗時退回整包
+        if [ "$FULL_BUNDLE" = false ] && [ -f "$DIGEST_PY" ] \
+            && python3 -I "$DIGEST_PY" "$LOG_DIR/results" "$LOG_DIR/digest" 9>&-; then
+            parts+=(digest)
+        else
+            parts+=(results)
+        fi
+    fi
     tar -C "$LOG_DIR" -czf "$LOG_DIR/e2e-bundle.tar.gz" "${parts[@]}" 2>/dev/null
 }
 
@@ -349,5 +363,5 @@ else
 fi
 echo "📝 log: $LOG_FILE"
 [ -d "$LOG_DIR/results" ] && echo "📊 結果: $LOG_DIR/results"
-echo "📦 打包: $LOG_DIR/e2e-bundle.tar.gz"
+echo "📦 打包: $LOG_DIR/e2e-bundle.tar.gz ($(du -h "$LOG_DIR/e2e-bundle.tar.gz" 2>/dev/null | cut -f1))"
 exit "$code"
