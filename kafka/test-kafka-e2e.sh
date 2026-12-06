@@ -41,6 +41,7 @@ SUMMARY_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_summary.py"
 SIZING_SH="$SCRIPT_DIR/../.github/scripts/kafka/ducker_sizing.sh"
 DIGEST_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_log_digest.py"
 NATIVE_ARGS_SH="$SCRIPT_DIR/../.github/scripts/kafka/native_build_args.sh"
+RESOLVE_SH="$SCRIPT_DIR/../.github/scripts/kafka/resolve_tests.sh"
 
 usage() {
     echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
@@ -54,7 +55,7 @@ usage() {
     echo ""
     echo "選項:"
     echo "  -t, --test <測試>          要跑的測試，可重複指定，也可以用逗號或空白分開多個:"
-    echo "                             Class、Class.method、只填 method、檔名 (xxx_test.py)，"
+    echo "                             Class、Class.method、只填 method、檔名 (.py 可省略)，"
     echo "                             或 ducktape 路徑 (含 / 的原樣傳給 ducktape，例如 tests/kafkatest/tests/connect)"
     echo "                             名稱對應到多個測試時全部都跑"
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
@@ -125,7 +126,9 @@ if [[ "$WORK_DIR" == "$PROJECT_DIR" || "$WORK_DIR" == "$PROJECT_DIR"/* ]]; then
     exit 1
 fi
 command -v rsync &> /dev/null || { echo "錯誤: 需要 rsync"; exit 1; }
-[ -f "$SIZING_SH" ] || { echo "錯誤: 找不到 $SIZING_SH (這支腳本要放在 clip repo 的 kafka/ 底下)"; exit 1; }
+for f in "$SIZING_SH" "$RESOLVE_SH"; do
+    [ -f "$f" ] || { echo "錯誤: 找不到 $f (這支腳本要放在 clip repo 的 kafka/ 底下)"; exit 1; }
+done
 
 # 3.9 到 4.1 的 ducker-ak 只會呼叫 docker。機器上沒有真正的 docker、只有 podman 時，把 kafka-e2e workflow 用的同一個
 # docker shim 放到這支腳本自己的 PATH 上 (只影響這次執行和它啟動的程序，不會改到 terminal)，
@@ -145,77 +148,10 @@ fi
 # ==========================================
 # 3. 把 -t 的名稱解析成 ducktape 的測試路徑
 # ==========================================
-# 找的是本機的專案目錄。輸出 tests/kafkatest/...py 或 tests/kafkatest/...py::Class.method
-mapfile -t PY_FILES < <(cd "$PROJECT_DIR" && find tests/kafkatest -name '*.py' -not -path '*/__pycache__/*' | sort)
-
-TC=()
-add_tc() {
-    [[ " ${TC[*]} " == *" $1 "* ]] || TC+=("$1")
-    echo "🔎 $1"
-}
-
-for t in "${TESTS[@]}"; do
-    # 含 / 的是 ducktape 路徑，原樣傳過去
-    if [[ "$t" == */* ]]; then
-        path="${t%%::*}"
-        if [ ! -e "$PROJECT_DIR/$path" ]; then
-            echo "錯誤: 在 $PROJECT_DIR 找不到 $path"
-            exit 1
-        fi
-        add_tc "$t"
-        continue
-    fi
-
-    # 只給檔名
-    if [[ "$t" == *.py ]]; then
-        mapfile -t files < <(printf '%s\n' "${PY_FILES[@]}" | grep -E "(^|/)${t//./\\.}$" || true)
-        if [ "${#files[@]}" -eq 0 ]; then
-            echo "錯誤: 在 $PROJECT_DIR/tests/kafkatest 找不到 $t"
-            exit 1
-        fi
-        for f in "${files[@]}"; do add_tc "$f"; done
-        continue
-    fi
-
-    if ! [[ "$t" =~ ^[A-Za-z0-9_.]+$ ]]; then
-        echo "錯誤: 看不懂「$t」：要填 Class、Class.method、method、檔名或 ducktape 路徑"
-        exit 1
-    fi
-
-    if [[ "$t" =~ ^[A-Z] ]]; then
-        # Class 或 Class.method
-        cls="${t%%.*}"
-        method=""; [[ "$t" == *.* ]] && method="${t#*.}"
-        mapfile -t files < <(cd "$PROJECT_DIR" && grep -l -E "^class[[:space:]]+${cls}[[:space:]]*[(:]" "${PY_FILES[@]}" 2>/dev/null || true)
-        if [ "${#files[@]}" -eq 0 ]; then
-            echo "錯誤: 在 $PROJECT_DIR/tests/kafkatest 找不到測試 class ${cls}"
-            exit 1
-        fi
-        for f in "${files[@]}"; do
-            if [ -n "$method" ]; then
-                if ! grep -q -E "^[[:space:]]+def[[:space:]]+${method}[[:space:]]*\(" "$PROJECT_DIR/$f"; then
-                    echo "⚠️  在 $f 找不到 method ${method} (可能定義在父類別)，照樣交給 ducktape"
-                fi
-                add_tc "$f::${cls}.${method}"
-            else
-                add_tc "$f::${cls}"
-            fi
-        done
-    else
-        # 小寫開頭：可能是不帶 .py 的檔名 (connect_distributed_test) 或 method 名稱，兩種都找，找到的全部都跑
-        mapfile -t files < <(printf '%s\n' "${PY_FILES[@]}" | grep -E "(^|/)${t}\.py$" || true)
-        mapfile -t found < <(cd "$PROJECT_DIR" && awk -v m="$t" '
-            FNR == 1 { cls = "" }
-            /^class[ \t]+[A-Za-z0-9_]+/ { cls = $2; sub(/[(:].*/, "", cls) }
-            cls != "" && $0 ~ ("^[ \t]+def[ \t]+" m "[ \t]*\\(") { print FILENAME "::" cls "." m }
-        ' "${PY_FILES[@]}")
-        if [ "${#files[@]}" -eq 0 ] && [ "${#found[@]}" -eq 0 ]; then
-            echo "錯誤: 在 $PROJECT_DIR/tests/kafkatest 找不到測試檔 ${t}.py 或測試 method ${t}"
-            exit 1
-        fi
-        for f in "${files[@]}" "${found[@]}"; do add_tc "$f"; done
-    fi
-done
+# 找的是本機的專案目錄。規則在 resolve_tests.sh，跟 kafka-e2e workflow 的 tc_paths 共用
+mapfile -t TC < <(bash "$RESOLVE_SH" "$PROJECT_DIR" "${TESTS[@]}"; echo "rc=$?")
+[ "${TC[-1]}" = "rc=0" ] || exit 1
+unset 'TC[-1]'
 
 # ==========================================
 # 4. 組出 ducktape 選項

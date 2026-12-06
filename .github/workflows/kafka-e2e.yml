@@ -16,7 +16,7 @@ on:
         description: 分支、tag 或 commit SHA
         default: trunk
       tc_paths:
-        description: ducktape 測試路徑（留空跑全部）
+        description: 要跑的測試，多個用空白或逗號分開（留空跑全部）。可以填 ducktape 路徑，也可以只填檔名（connect_distributed_test，.py 可省略）、Class、Class.method 或 method
         default: tests/kafkatest/tests/tools
         required: false
       jdk:
@@ -77,7 +77,7 @@ jobs:
         run: |
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
-          [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
+          [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=,\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
           [[ "$DEFLAKE" =~ ^[1-9]$ ]] || { echo "::error::bad deflake"; exit 1; }
           [[ "$KAFKA_MODE" == jvm || "$KAFKA_MODE" == native ]] || { echo "::error::bad kafka_mode"; exit 1; }
           echo "runner: $RUNNER_NAME"
@@ -99,6 +99,18 @@ jobs:
           # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
+
+      # tc_paths 可以只寫名稱，在 build 之前就解析成 ducktape 路徑，打錯字不用等 build 完才知道。
+      # 規則跟本機 kafka/test-kafka-e2e.sh 的 -t 共用同一支腳本
+      - name: Resolve tests
+        run: |
+          read -ra tests <<< "${TC_PATHS//,/ }"
+          if [ "${#tests[@]}" -gt 0 ]; then
+            resolved=$(bash clip/.github/scripts/kafka/resolve_tests.sh kafka "${tests[@]}" | paste -sd' '; exit "${PIPESTATUS[0]}") \
+              || { echo "::error::cannot resolve tc_paths: $TC_PATHS"; exit 1; }
+          fi
+          echo "tests: ${resolved:-all}"
+          echo "RESOLVED_TC_PATHS=${resolved:-}" >> "$GITHUB_ENV"
 
       # host 上的 JDK 25 要 Gradle 9.1 以後才能跑。
       # podman 沒有 TTY 時解析不了短名稱，所以沒寫 registry 的映像檔要補上 docker.io/library/
@@ -160,7 +172,7 @@ jobs:
           echo "IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
           # 記下這個 tag 最後一次被用的時間，Clean up 依此判斷哪些 image 很久沒用了
           mkdir -p "$HOME/.cache/kafka-e2e/ducker-images" && touch "$HOME/.cache/kafka-e2e/ducker-images/$image_tag"
-          image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh $TC_PATHS 2>&1 | tee ../e2e.log
+          image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh $RESOLVED_TC_PATHS 2>&1 | tee ../e2e.log
 
       - name: Summary
         if: always()
@@ -171,6 +183,9 @@ jobs:
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- tests: \`${TC_PATHS:-all}\`"
+            if [ -n "$RESOLVED_TC_PATHS" ] && [ "$RESOLVED_TC_PATHS" != "$TC_PATHS" ]; then
+              echo "- resolved: \`${RESOLVED_TC_PATHS}\`"
+            fi
             echo "- jdk: \`${jdk_version}\`、kafka_mode: \`${KAFKA_MODE}\`、deflake: ${DEFLAKE}"
             echo "- result: **${{ steps.tests.outcome }}**"
             echo
