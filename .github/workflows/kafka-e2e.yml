@@ -42,19 +42,30 @@ jobs:
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
       DEFLAKE: ${{ inputs.deflake }}
-      # trunk 和 4.2 以後的 ducker-ak 看這個變數直接用 podman，不會經過下面的 docker shim
-      CONTAINER_RUNTIME: podman
     steps:
       - uses: actions/checkout@v7
         with:
           path: clip
           sparse-checkout: .github/scripts/kafka
 
-      - name: Docker shim
+      # 有真正的 docker 就用 docker；只有 podman (docker 不存在，或只是 podman-docker 的別名) 時用 podman，
+      # 並把 docker shim 放到 PATH 上，給只會呼叫 docker 的 3.9 到 4.1 ducker-ak 用。
+      # trunk 和 4.2 以後的 ducker-ak 看 CONTAINER_RUNTIME 直接用 podman，不經過 shim。
+      # 規則跟本機的 kafka/test-kafka-e2e.sh 一樣
+      - name: Container runtime
         run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          install -m 755 clip/.github/scripts/kafka/docker-shim.sh "$RUNNER_TEMP/bin/docker"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          if command -v docker > /dev/null && ! docker --version 2>/dev/null | grep -qi podman; then
+            runtime=docker
+          elif command -v podman > /dev/null; then
+            runtime=podman
+            mkdir -p "$RUNNER_TEMP/bin"
+            install -m 755 clip/.github/scripts/kafka/docker-shim.sh "$RUNNER_TEMP/bin/docker"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          else
+            echo "::error::neither docker nor podman is installed"; exit 1
+          fi
+          echo "container runtime: $runtime"
+          echo "CONTAINER_RUNTIME=$runtime" >> "$GITHUB_ENV"
 
       - name: Validate inputs
         run: |
@@ -184,16 +195,17 @@ jobs:
           # 不能用 podman images --filter until：吃快取的 image 建立時間不會更新，天天在用的也會被刪
           used="$HOME/.cache/kafka-e2e/ducker-images"
           mkdir -p "$used"
-          podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/)ducker-ak:' | while read -r img; do
+          rt="${CONTAINER_RUNTIME:-podman}"
+          "$rt" images --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/)ducker-ak:' | while read -r img; do
             tag="${img##*:}"
             if [ -z "$(find "$used/$tag" -mtime -7 2>/dev/null)" ]; then
               echo "removing unused image $img"
-              podman image rm -f "$img" || true
+              "$rt" image rm -f "$img" || true
             fi
           done
           find "$used" -type f -mtime +7 -delete
-          podman image prune -f || true
-          podman system df || true
+          "$rt" image prune -f || true
+          "$rt" system df || true
 
       - name: Mark failed
         if: steps.tests.outcome == 'failure'
