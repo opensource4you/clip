@@ -26,7 +26,6 @@ NUM_CONTAINERS=""
 MAX_PARALLEL=""
 RESERVED_MB=4096    # 留給系統和 host 上的 gradle build
 MIN_CONTAINERS=14   # ducker-ak 的預設值，部分測試需要十幾個 node
-PARALLEL_CAP=10
 DEFLAKE=3
 ROUNDS=1
 EXTRA_OPTIONS=""
@@ -50,7 +49,7 @@ usage() {
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
     echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
     echo "                             (預設: (可用記憶體 - ${RESERVED_MB}MB) / 每個容器的記憶體上限，至少 ${MIN_CONTAINERS})"
-    echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1，最多 ${PARALLEL_CAP})"
+    echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1 和 CPU 核心數取小的)"
     echo "  -o, --options <選項>       額外的 ducktape 選項，例如 -o '--no-teardown'"
     echo "  -w, --work-dir <路徑>      工作目錄 (預設: <log 根目錄>/e2e-work)"
     echo "  -l, --log-dir <路徑>       log 的根目錄 (預設: $LOG_ROOT)"
@@ -226,12 +225,20 @@ compute_parallelism() {
     else
         note="，由 -n 指定"
     fi
+    # ducktape 本來就會等空閒 node 夠了才排下一個測試，max-parallel 只是上限。
+    # 容器數 - 1 是因為 ducker01 只跑 ducktape；再用 CPU 核心數壓住，同時跑太多測試機器太忙會出現假的 timeout
+    local cpus pnote
+    cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
     if [ -z "$MAX_PARALLEL" ]; then
         MAX_PARALLEL=$(( NUM_CONTAINERS - 1 ))
-        [ "$MAX_PARALLEL" -gt "$PARALLEL_CAP" ] && MAX_PARALLEL=$PARALLEL_CAP
+        [ "$MAX_PARALLEL" -gt "$cpus" ] && MAX_PARALLEL=$cpus
         [ "$MAX_PARALLEL" -lt 1 ] && MAX_PARALLEL=1
+        pnote="min(容器數 - 1, ${cpus} 核心)"
+    else
+        pnote="由 -j 指定"
     fi
-    echo "🧮 可用記憶體 ${avail_mb}MB，預留 ${RESERVED_MB}MB，每個容器 ${per_mb}MB -> 容器數 ${NUM_CONTAINERS}${note}，max-parallel ${MAX_PARALLEL}"
+    echo "🧮 可用記憶體 ${avail_mb}MB，預留 ${RESERVED_MB}MB，每個容器 ${per_mb}MB -> 容器數 ${NUM_CONTAINERS}${note}"
+    echo "   max-parallel ${MAX_PARALLEL} (${pnote})"
     DUCKTAPE_OPTIONS="--max-parallel $MAX_PARALLEL $DUCKTAPE_OPTIONS"
 }
 
