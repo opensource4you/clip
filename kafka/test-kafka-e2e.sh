@@ -7,6 +7,9 @@
 #      1 和 2 失敗的測試用 --deflake 3 重跑，重跑後才過的算 flaky，結尾會列出來
 #   3. 壓力測試：./test-kafka-e2e.sh -r 5 -t ConnectDistributedTest.test_exactly_once_source
 #      用 --repeat 重複跑，不 deflake，第一個失敗就停 (--exit-first)
+# 三種都可以加 --native，broker 改用 GraalVM 編出來的 native binary 跑 (kafka_mode=native)：
+#      ./test-kafka-e2e.sh --native -t compression_test.py
+#   改到 tests/docker/Dockerfile 的 native stage 或 docker/native/ 時才需要，image 要多花好幾分鐘編 native-image
 #
 # 做法：先把專案目錄 rsync 到固定的工作目錄 (預設 ~/test-kafka/e2e-work)，
 # 再從工作目錄執行 tests/docker/run_tests.sh。ducker-ak 掛進容器的是它所在的那份 Kafka，
@@ -30,12 +33,14 @@ DEFLAKE=3
 ROUNDS=1
 EXTRA_OPTIONS=""
 FULL_BUNDLE=false
+NATIVE=false
 TESTS=()
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SUMMARY_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_summary.py"
 SIZING_SH="$SCRIPT_DIR/../.github/scripts/kafka/ducker_sizing.sh"
 DIGEST_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_log_digest.py"
+NATIVE_ARGS_SH="$SCRIPT_DIR/../.github/scripts/kafka/native_build_args.sh"
 
 usage() {
     echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
@@ -56,6 +61,8 @@ usage() {
     echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
     echo "                             (預設: min((可用記憶體 - 4GB) / 1GB, CPU 核心數 x 2)，至少 14，見 ducker_sizing.sh)"
     echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1 和 CPU 核心數取小的)"
+    echo "      --native               broker 用 native binary 跑 (ducktape --globals kafka_mode=native)，"
+    echo "                             GraalVM 依這台機器的架構選 (Dockerfile 預設寫死 aarch64)"
     echo "  -o, --options <選項>       額外的 ducktape 選項，例如 -o '--no-teardown'"
     echo "  -w, --work-dir <路徑>      工作目錄 (預設: <log 根目錄>/e2e-work)"
     echo "  -l, --log-dir <路徑>       log 的根目錄 (預設: $LOG_ROOT)"
@@ -67,6 +74,7 @@ usage() {
     echo "  $(basename "$0") -t ConnectDistributedTest.test_exactly_once_source"
     echo "  $(basename "$0") -r 5 -t ConnectDistributedTest.test_exactly_once_source"
     echo "  $(basename "$0") -t test_performance_services.py"
+    echo "  $(basename "$0") --native -t compression_test.py"
     echo "  $(basename "$0") -t tests/kafkatest/tests/connect"
     echo ""
     echo "若未提供路徑，預設使用: $DEFAULT_DIR"
@@ -85,6 +93,7 @@ while [[ "$#" -gt 0 ]]; do
         -w|--work-dir) WORK_DIR="$2"; shift ;;
         -l|--log-dir) LOG_ROOT="$2"; shift ;;
         --full-bundle) FULL_BUNDLE=true ;;
+        --native) NATIVE=true ;;
         -h|--help) usage; exit 0 ;;
         -*) echo "錯誤: 不認得的選項 '$1'"; usage; exit 1 ;;
         *) PROJECT_DIR_ARG="$1" ;;
@@ -221,6 +230,18 @@ else
 fi
 [ -n "$EXTRA_OPTIONS" ] && DUCKTAPE_OPTIONS+=" $EXTRA_OPTIONS"
 
+# run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有沒有 kafka_mode 和 native 來決定 ducker-ak up 的模式。
+# 用 -o 自己帶 --globals 的也算 native，一樣要處理 GraalVM 的架構
+if [[ "$EXTRA_OPTIONS" == *kafka_mode* && "$EXTRA_OPTIONS" == *native* ]]; then
+    NATIVE=true
+elif [ "$NATIVE" = true ]; then
+    if [[ "$EXTRA_OPTIONS" == *--globals* ]]; then
+        echo "錯誤: --native 不能跟 -o 裡的 --globals 一起用，請把 \"kafka_mode\":\"native\" 寫進 -o 的 --globals"
+        exit 1
+    fi
+    DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
+fi
+
 # 要在關掉舊的 ducker 容器之後才呼叫，不然它們占的記憶體會被算成不可用
 compute_parallelism() {
     local sizing
@@ -232,6 +253,8 @@ compute_parallelism() {
 
 # 映像檔名稱跟著 tests/docker 的最後一個 commit，tests/docker 沒變就沿用同一個
 IMAGE_NAME="ducker-ak:$(git -C "$PROJECT_DIR" log -1 --format=%h -- tests/docker 2>/dev/null || echo local)"
+# native 的 image 多一個 native binary，跟 jvm 的分開 tag，來回切換時不會互相蓋掉
+[ "$NATIVE" = true ] && IMAGE_NAME+="-native"
 
 # ==========================================
 # 5. 一台機器同時只能跑一組 e2e
@@ -348,6 +371,12 @@ down
 
 compute_parallelism
 echo "🧪 ducktape 選項: $DUCKTAPE_OPTIONS" | tee -a "$LOG_FILE"
+
+if [ "$NATIVE" = true ]; then
+    [ -f "$NATIVE_ARGS_SH" ] || { echo "錯誤: 找不到 $NATIVE_ARGS_SH"; exit 1; }
+    DOCKER_BUILD_ARGS=$(bash "$NATIVE_ARGS_SH" "$WORK_DIR" 2> >(tee -a "$LOG_FILE" >&2) 9>&-)
+    export DOCKER_BUILD_ARGS
+fi
 
 (
     cd "$WORK_DIR" && \

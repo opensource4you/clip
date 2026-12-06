@@ -7,6 +7,7 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | `check_gradle_command.sh` | 檢查 workflow 輸入的 Gradle 指令只含 task、`--tests`、`-P`、少數 flag |
 | `ducktape_log_digest.py` | 把 ducktape 的 results 濃縮成只剩 WARN / ERROR / FATAL 和 stack trace 的 log (重複的合併)，`kafka/test-kafka-e2e.sh` 用來產生要上傳檢查的 bundle |
 | `ducker_sizing.sh` | 依可用記憶體和 CPU 決定 ducker 容器數和 ducktape `--max-parallel`；kafka-e2e 和本機的 `kafka/test-kafka-e2e.sh` 共用 |
+| `native_build_args.sh` | native 模式 build ducker image 要帶的 build arg：把 Dockerfile 寫死 aarch64 的 `GRAALVM_URL` 換成這台機器的架構；kafka-e2e 和本機的 `kafka/test-kafka-e2e.sh` 共用 |
 | `docker-shim.sh` | kafka-e2e 把它裝成 PATH 裡的 `docker`，讓只會呼叫 docker 的 ducker-ak（3.9 到 4.1）改用 podman |
 | `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
 | `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY` |

@@ -4,7 +4,7 @@
 # Runner 設定見 .github/self-hosted-runner.md
 
 name: kafka-e2e
-run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.deflake != '3' && format(' deflake={0}', inputs.deflake) || '' }}"
+run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.deflake != '3' && format(' deflake={0}', inputs.deflake) || '' }}"
 
 on:
   workflow_dispatch:
@@ -24,6 +24,11 @@ on:
         type: choice
         options: [auto, 17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
         default: auto
+      kafka_mode:
+        description: broker 的執行方式。native 用 GraalVM 編出來的 native binary（改到 tests/docker/Dockerfile 的 native stage 或 docker/native/ 時才需要，image 要多花好幾分鐘編）
+        type: choice
+        options: [jvm, native]
+        default: jvm
       deflake:
         description: 失敗的測試最多總共跑幾次（ducktape --deflake）。重跑才過的標成 FLAKY，不算失敗；1 = 不重跑
         type: choice
@@ -42,6 +47,7 @@ jobs:
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
       DEFLAKE: ${{ inputs.deflake }}
+      KAFKA_MODE: ${{ inputs.kafka_mode }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -73,6 +79,7 @@ jobs:
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
           [[ "$DEFLAKE" =~ ^[1-9]$ ]] || { echo "::error::bad deflake"; exit 1; }
+          [[ "$KAFKA_MODE" == jvm || "$KAFKA_MODE" == native ]] || { echo "::error::bad kafka_mode"; exit 1; }
           echo "runner: $RUNNER_NAME"
 
       - name: Down leftover containers
@@ -122,7 +129,8 @@ jobs:
 
       - name: Build
         working-directory: kafka
-        run: ./gradlew clean build -x test --build-cache
+        # native 模式順便把 tarball 包好，不然 ducker-ak up 找不到時會自己跑 clean releaseTarGz，把這裡 build 的清掉
+        run: ./gradlew clean build -x test $([ "$KAFKA_MODE" = native ] && echo releaseTarGz) --build-cache
 
       - name: Run tests
         id: tests
@@ -135,11 +143,20 @@ jobs:
           [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
           export KAFKA_NUM_CONTAINERS=$n
           export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE"
+          if [ "$KAFKA_MODE" = native ]; then
+            # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 就用 ducker-ak up -m native。
+            # Dockerfile 的 GraalVM 預設寫死 aarch64，依 runner 的架構換掉
+            _DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
+            DOCKER_BUILD_ARGS=$(bash ../clip/.github/scripts/kafka/native_build_args.sh .)
+            export DOCKER_BUILD_ARGS
+          fi
           # keep a copy of the output so the summary can show it when no report was written
           # image 的內容只取決於 tests/docker 和 JDK，tag 用 tests/docker 的 tree hash 加上 JDK，
           # 不同 commit 只要 tests/docker 沒變就共用同一個 image，build 時整個吃快取
           # (shallow clone 裡 git log -- tests/docker 不準，tree hash 不受影響)
           image_tag="$(git rev-parse --short HEAD:tests/docker)-${jdk_version##*:}"
+          # native 的 image 多一個 native binary，跟 jvm 的分開 tag
+          [ "$KAFKA_MODE" = native ] && image_tag+="-native"
           echo "IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
           # 記下這個 tag 最後一次被用的時間，Clean up 依此判斷哪些 image 很久沒用了
           mkdir -p "$HOME/.cache/kafka-e2e/ducker-images" && touch "$HOME/.cache/kafka-e2e/ducker-images/$image_tag"
@@ -154,7 +171,7 @@ jobs:
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- tests: \`${TC_PATHS:-all}\`"
-            echo "- jdk: \`${jdk_version}\`、deflake: ${DEFLAKE}"
+            echo "- jdk: \`${jdk_version}\`、kafka_mode: \`${KAFKA_MODE}\`、deflake: ${DEFLAKE}"
             echo "- result: **${{ steps.tests.outcome }}**"
             echo
             # 統計和失敗/flaky 的測試；完整報告在 artifact
