@@ -1,9 +1,11 @@
 #!/bin/bash
 
-# 在本機跑 Kafka 的 e2e (ducktape 系統測試)，不動本機的 Kafka 目錄。兩種用法：
-#   1. 跑一次：./test-kafka-e2e.sh -t ConnectDistributedTest.test_exactly_once_source
-#      失敗的測試用 --deflake 3 重跑，重跑後才過的算 flaky
-#   2. 壓力測試：./test-kafka-e2e.sh -r 5 -t ConnectDistributedTest.test_exactly_once_source
+# 在本機跑 Kafka 的 e2e (ducktape 系統測試)，不動本機的 Kafka 目錄。三種用法：
+#   1. 完整 e2e：./test-kafka-e2e.sh
+#      跑整個 tests/kafkatest，要好幾個小時
+#   2. 指定測試：./test-kafka-e2e.sh -t ConnectDistributedTest.test_exactly_once_source
+#      1 和 2 失敗的測試用 --deflake 3 重跑，重跑後才過的算 flaky，結尾會列出來
+#   3. 壓力測試：./test-kafka-e2e.sh -r 5 -t ConnectDistributedTest.test_exactly_once_source
 #      用 --repeat 重複跑，不 deflake，第一個失敗就停 (--exit-first)
 #
 # 做法：先把專案目錄 rsync 到固定的工作目錄 (預設 ~/test-kafka/e2e-work)，
@@ -35,7 +37,9 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SUMMARY_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_summary.py"
 
 usage() {
-    echo "用法: $(basename "$0") [選項] -t <測試> [本機專案目錄路徑]"
+    echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
+    echo ""
+    echo "什麼都不帶時跑完整 e2e (tests/kafkatest，要好幾個小時)；帶 -t 時只跑指定的測試。"
     echo ""
     echo "把專案目錄複製到工作目錄後跑 ducktape 系統測試，本機目錄在跑的期間可以繼續改。"
     echo "只跑一次時失敗的測試會用 --deflake ${DEFLAKE} 重跑；帶 -r 是壓力測試，用 --repeat 重複跑，不 deflake，第一個失敗就停。"
@@ -45,7 +49,7 @@ usage() {
     echo "  -t, --test <測試>          要跑的測試，可重複指定，也可以用逗號或空白分開多個:"
     echo "                             Class、Class.method、只填 method、檔名 (xxx_test.py)，"
     echo "                             或 ducktape 路徑 (含 / 的原樣傳給 ducktape，例如 tests/kafkatest/tests/connect)"
-    echo "                             名稱對應到多個測試時全部都跑。必填，避免不小心跑完整 e2e (要好幾個小時)"
+    echo "                             名稱對應到多個測試時全部都跑"
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
     echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
     echo "                             (預設: (可用記憶體 - ${RESERVED_MB}MB) / 每個容器的記憶體上限，至少 ${MIN_CONTAINERS})"
@@ -56,6 +60,7 @@ usage() {
     echo "  -h, --help                 顯示此幫助訊息"
     echo ""
     echo "範例:"
+    echo "  $(basename "$0")"
     echo "  $(basename "$0") -t ConnectDistributedTest.test_exactly_once_source"
     echo "  $(basename "$0") -r 5 -t ConnectDistributedTest.test_exactly_once_source"
     echo "  $(basename "$0") -t test_performance_services.py"
@@ -90,9 +95,10 @@ for value in "$ROUNDS" "${NUM_CONTAINERS:-1}" "${MAX_PARALLEL:-1}"; do
     fi
 done
 
+# 沒指定測試就跑完整 e2e，跟 test-kafka 不帶參數跑完整測試一樣
 if [ "${#TESTS[@]}" -eq 0 ]; then
-    echo "錯誤: 請用 -t 指定測試。完整 e2e 要好幾個小時，真的要跑請用 -t tests/kafkatest"
-    exit 1
+    echo "🧪 沒有指定 -t，跑完整 e2e (tests/kafkatest)，要好幾個小時"
+    TESTS=(tests/kafkatest)
 fi
 
 PROJECT_DIR=$(realpath "${PROJECT_DIR_ARG:-$DEFAULT_DIR}")
