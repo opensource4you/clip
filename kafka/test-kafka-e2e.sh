@@ -167,17 +167,18 @@ for t in "${TESTS[@]}"; do
             fi
         done
     else
-        # 只有 method：找出宣告它的檔案和所在的 class
+        # 小寫開頭：可能是不帶 .py 的檔名 (connect_distributed_test) 或 method 名稱，兩種都找，找到的全部都跑
+        mapfile -t files < <(printf '%s\n' "${PY_FILES[@]}" | grep -E "(^|/)${t}\.py$" || true)
         mapfile -t found < <(cd "$PROJECT_DIR" && awk -v m="$t" '
             FNR == 1 { cls = "" }
             /^class[ \t]+[A-Za-z0-9_]+/ { cls = $2; sub(/[(:].*/, "", cls) }
             cls != "" && $0 ~ ("^[ \t]+def[ \t]+" m "[ \t]*\\(") { print FILENAME "::" cls "." m }
         ' "${PY_FILES[@]}")
-        if [ "${#found[@]}" -eq 0 ]; then
-            echo "錯誤: 在 $PROJECT_DIR/tests/kafkatest 找不到測試 method ${t}"
+        if [ "${#files[@]}" -eq 0 ] && [ "${#found[@]}" -eq 0 ]; then
+            echo "錯誤: 在 $PROJECT_DIR/tests/kafkatest 找不到測試檔 ${t}.py 或測試 method ${t}"
             exit 1
         fi
-        for f in "${found[@]}"; do add_tc "$f"; done
+        for f in "${files[@]}" "${found[@]}"; do add_tc "$f"; done
     fi
 done
 
@@ -277,6 +278,9 @@ echo $$ > "$LOCK_FILE"
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 LOG_DIR="$LOG_ROOT/e2e-$RUN_ID"
+# 同一秒內啟動兩次 (例如前一次馬上失敗) 時不要共用目錄
+n=1
+while [ -e "$LOG_DIR" ]; do n=$(( n + 1 )); LOG_DIR="$LOG_ROOT/e2e-$RUN_ID-$n"; done
 LOG_FILE="$LOG_DIR/run.log"
 mkdir -p "$LOG_DIR"
 
@@ -356,7 +360,23 @@ collect
 
 echo "---------------------------------------------------"
 [ -s "$LOG_DIR/summary.md" ] && cat "$LOG_DIR/summary.md"
-if [ "$code" = 0 ]; then
+# deflake 時重跑才過的測試狀態是 FLAKY，結束碼仍是 0，所以另外列出來
+mapfile -t flaky < <(python3 -I - "$LOG_DIR/results" <<'PY' 2>/dev/null
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for report in sorted(root.glob("*/report.json")):
+    for r in json.loads(report.read_text()).get("results", []):
+        if str(r.get("test_status", "")).lower() == "flaky":
+            print(r.get("test_id", ""))
+PY
+)
+if [ "${#flaky[@]}" -gt 0 ]; then
+    echo "⚠️  ${#flaky[@]} 個測試重跑後才通過 (FLAKY):"
+    printf '     %s\n' "${flaky[@]}"
+fi
+if [ "$code" = 0 ] && [ "${#flaky[@]}" -gt 0 ]; then
+    echo "🎉 通過，但有 flaky"
+elif [ "$code" = 0 ]; then
     echo "🎉 通過"
 else
     echo "💥 失敗 (結束碼 $code)"
