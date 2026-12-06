@@ -308,14 +308,23 @@ echo "📝 log: $LOG_FILE"
 echo "🐳 映像檔: $IMAGE_NAME"
 echo "---------------------------------------------------"
 
-# build/ 和 .gradle/ 不同步，rsync 也不會刪掉它們，第二次起 gradle 可以增量編譯。
+# build/ 和 .gradle/ 不同步，rsync 也不會刪掉它們，同一個 commit 上改 code 再跑時 gradle 可以增量編譯。
+# 但換了 commit (切 branch、pr-review 別的 PR) 就要清掉：gradle 複製 dependency jar 時不會刪舊的，
+# 舊版的 jar 留在 dependant-libs 裡，kafka-run-class.sh 會把新舊版本一起放進 classpath，
+# 例如舊的 argparse4j 排在前面，StorageTool 就會 NoClassDefFoundError
 # .git 也不同步 (很大)，build.gradle 找不到 .git 時 commitId 會是 unknown，不影響測試
 echo "🔄 同步 $PROJECT_DIR -> $WORK_DIR"
 mkdir -p "$WORK_DIR"
+SOURCE_HEAD=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)
+if [ "$(cat "$WORK_DIR/.e2e-source-head" 2>/dev/null)" != "$SOURCE_HEAD" ]; then
+    echo "🧽 原始碼的 commit 換了 (${SOURCE_HEAD:0:12})，清掉工作目錄裡舊的 build/ 和 .gradle/"
+    find "$WORK_DIR" \( -name build -o -name .gradle \) -type d -prune -exec rm -rf {} + 2>/dev/null
+fi
 rsync -a --delete \
     --exclude '/.git' --exclude '/results' --exclude 'build/' --exclude '.gradle/' --exclude '__pycache__/' \
     "$PROJECT_DIR/" "$WORK_DIR/" || { echo "錯誤: rsync 失敗"; exit 1; }
 rm -rf "$WORK_DIR/results"
+echo "$SOURCE_HEAD" > "$WORK_DIR/.e2e-source-head"
 
 # 先關掉已經在跑的 ducker 容器 (上一次留下的或手動起的)，不然 run_tests.sh 會沿用它們，
 # 掛到的是別的目錄。放在 rsync 之後，第一次跑時工作目錄才有 ducker-ak 可以用
