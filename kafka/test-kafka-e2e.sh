@@ -242,9 +242,13 @@ IMAGE_NAME="ducker-ak:$(git -C "$PROJECT_DIR" log -1 --format=%h -- tests/docker
 # 5. 一台機器同時只能跑一組 e2e
 # ==========================================
 mkdir -p "$LOG_ROOT"
-exec 9> "$LOG_ROOT/.e2e.lock"
+# 會留下常駐程序的指令 (gradle daemon、podman) 一律用 9>&- 關掉這個 fd，
+# 不然腳本結束後它們還握著 lock，下一次就跑不起來
+LOCK_FILE="$LOG_ROOT/.e2e.lock"
+exec 9> "$LOCK_FILE"
 if ! flock -n 9; then
     echo "錯誤: 另一個 test-kafka-e2e 正在跑 (ducker 容器是全域的，不能同時跑兩組)"
+    echo "      握著 lock 的程序: fuser -v $LOCK_FILE"
     exit 1
 fi
 
@@ -272,7 +276,7 @@ collect() {
 }
 
 down() {
-    [ -x "$DUCKER" ] && "$DUCKER" down -f -q &> /dev/null
+    [ -x "$DUCKER" ] && "$DUCKER" down -f -q &> /dev/null 9>&-
 }
 
 on_interrupt() {
@@ -318,7 +322,7 @@ echo "🧪 ducktape 選項: $DUCKTAPE_OPTIONS"
     image_name="$IMAGE_NAME" \
     _DUCKTAPE_OPTIONS="$DUCKTAPE_OPTIONS" \
     TC_PATHS="${TC[*]}" \
-    tests/docker/run_tests.sh
+    tests/docker/run_tests.sh 9>&-
 ) < /dev/null 2>&1 | tee "$LOG_FILE"
 code="${PIPESTATUS[0]}"
 
