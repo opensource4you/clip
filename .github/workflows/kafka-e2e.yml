@@ -125,7 +125,14 @@ jobs:
           export KAFKA_NUM_CONTAINERS=$n
           export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE"
           # keep a copy of the output so the summary can show it when no report was written
-          image_name="ducker-ak:$(git rev-parse --short HEAD)" ./tests/docker/run_tests.sh $TC_PATHS 2>&1 | tee ../e2e.log
+          # image 的內容只取決於 tests/docker 和 JDK，tag 用 tests/docker 的 tree hash 加上 JDK，
+          # 不同 commit 只要 tests/docker 沒變就共用同一個 image，build 時整個吃快取
+          # (shallow clone 裡 git log -- tests/docker 不準，tree hash 不受影響)
+          image_tag="$(git rev-parse --short HEAD:tests/docker)-${jdk_version##*:}"
+          echo "IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
+          # 記下這個 tag 最後一次被用的時間，Clean up 依此判斷哪些 image 很久沒用了
+          mkdir -p "$HOME/.cache/kafka-e2e/ducker-images" && touch "$HOME/.cache/kafka-e2e/ducker-images/$image_tag"
+          image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh $TC_PATHS 2>&1 | tee ../e2e.log
 
       - name: Summary
         if: always()
@@ -167,13 +174,26 @@ jobs:
             (cd kafka && ./tests/docker/ducker-ak down -f) || true
           fi
 
-      # 結果已經上傳成 artifact，不要留在 VM 上；ducker-ak image 每個 commit 一個，不清會一直累積
-      # （一個 runner 同時只跑一個 job，所以把所有 ducker-ak image 都刪掉也安全）
+      # 結果已經上傳成 artifact，不要留在 VM 上；ducker-ak image 只清掉很久沒用的，其餘留著當 build 快取
+      # （一個 runner 同時只跑一個 job，清理時不會刪到正在用的 image）
       - name: Clean up
         if: always()
         run: |
           rm -rf kafka/results kafka/results.zip e2e.log
-          podman images --format '{{.Repository}}:{{.Tag}}' ducker-ak | xargs -r podman image rm -f || true
+          # 只刪 7 天沒用過的 ducker-ak image。最近用過的連同中間層都留著，下次 build 才吃得到快取。
+          # 不能用 podman images --filter until：吃快取的 image 建立時間不會更新，天天在用的也會被刪
+          used="$HOME/.cache/kafka-e2e/ducker-images"
+          mkdir -p "$used"
+          podman images --format '{{.Repository}}:{{.Tag}}' | grep -E '(^|/)ducker-ak:' | while read -r img; do
+            tag="${img##*:}"
+            if [ -z "$(find "$used/$tag" -mtime -7 2>/dev/null)" ]; then
+              echo "removing unused image $img"
+              podman image rm -f "$img" || true
+            fi
+          done
+          find "$used" -type f -mtime +7 -delete
+          podman image prune -f || true
+          podman system df || true
 
       - name: Mark failed
         if: steps.tests.outcome == 'failure'
