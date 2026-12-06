@@ -4,7 +4,7 @@
 # Runner 設定見 .github/self-hosted-runner.md
 
 name: kafka-e2e
-run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}"
+run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.deflake != '3' && format(' deflake={0}', inputs.deflake) || '' }}"
 
 on:
   workflow_dispatch:
@@ -24,6 +24,11 @@ on:
         type: choice
         options: [auto, 17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
         default: auto
+      deflake:
+        description: 失敗的測試最多總共跑幾次（ducktape --deflake）。重跑才過的標成 FLAKY，不算失敗；1 = 不重跑
+        type: choice
+        options: ["1", "2", "3"]
+        default: "3"
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
+      DEFLAKE: ${{ inputs.deflake }}
       # trunk 和 4.2 以後的 ducker-ak 看這個變數直接用 podman，不會經過下面的 docker shim
       CONTAINER_RUNTIME: podman
     steps:
@@ -55,6 +61,7 @@ jobs:
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
+          [[ "$DEFLAKE" =~ ^[1-9]$ ]] || { echo "::error::bad deflake"; exit 1; }
           echo "runner: $RUNNER_NAME"
 
       - name: Down leftover containers
@@ -112,15 +119,11 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          total_mb=$(free -m | awk '/^Mem:/{print $2}')
-          avail_mb=$(( total_mb - 4096 ))       # 預留 4GB 給系統和 runner
-          (( avail_mb < 0 )) && avail_mb=0
-          n=$(( avail_mb / 2048 ))              # 每個容器估 2GB
-          (( n < 14 )) && n=14                  # 至少 14 個容器
-          parallel=$(( n < 10 ? n : 10 ))
-          echo "mem ${total_mb}MB -> containers=$n max-parallel=$parallel"
+          # 容器數和 max-parallel 依可用記憶體和 CPU 計算，跟本機的 kafka/test-kafka-e2e.sh 共用同一支腳本
+          read -r n parallel < <(bash ../clip/.github/scripts/kafka/ducker_sizing.sh)
+          [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
           export KAFKA_NUM_CONTAINERS=$n
-          export _DUCKTAPE_OPTIONS="--max-parallel $parallel"
+          export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE"
           # keep a copy of the output so the summary can show it when no report was written
           image_name="ducker-ak:$(git rev-parse --short HEAD)" ./tests/docker/run_tests.sh $TC_PATHS 2>&1 | tee ../e2e.log
 
@@ -133,7 +136,7 @@ jobs:
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- tests: \`${TC_PATHS:-all}\`"
-            echo "- jdk: \`${jdk_version}\`"
+            echo "- jdk: \`${jdk_version}\`、deflake: ${DEFLAKE}"
             echo "- result: **${{ steps.tests.outcome }}**"
             echo
             # 統計和失敗/flaky 的測試；完整報告在 artifact

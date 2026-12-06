@@ -23,15 +23,9 @@ DEFAULT_DIR="$HOME/project/kafka"
 LOG_ROOT="$HOME/test-kafka"
 WORK_DIR=""
 PROJECT_DIR_ARG=""
-# 容器數和平行度沒指定時依可用記憶體計算 (見 compute_parallelism)
+# 容器數和平行度沒指定時依可用記憶體和 CPU 計算，算法在 ducker_sizing.sh，跟 kafka-e2e workflow 共用
 NUM_CONTAINERS=""
 MAX_PARALLEL=""
-RESERVED_MB=4096    # 留給系統和 host 上的 gradle build
-MIN_CONTAINERS=14   # ducker-ak 的預設值，部分測試需要十幾個 node
-# 以下兩個是在 24 核 / 135GB 的機器跑 connect_distributed_test 量到的：49 個容器時
-# 每個容器實際用約 0.7GB，CPU 平均約五成。估 1GB 留點餘裕；每核心 3 個容器 CPU 約七成五
-MB_PER_CONTAINER=1024
-CONTAINERS_PER_CPU=3
 DEFLAKE=3
 ROUNDS=1
 EXTRA_OPTIONS=""
@@ -39,6 +33,7 @@ TESTS=()
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 SUMMARY_PY="$SCRIPT_DIR/../.github/scripts/kafka/ducktape_summary.py"
+SIZING_SH="$SCRIPT_DIR/../.github/scripts/kafka/ducker_sizing.sh"
 
 usage() {
     echo "用法: $(basename "$0") [選項] [本機專案目錄路徑]"
@@ -56,7 +51,7 @@ usage() {
     echo "                             名稱對應到多個測試時全部都跑"
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
     echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
-    echo "                             (預設: min((可用記憶體 - ${RESERVED_MB}MB) / ${MB_PER_CONTAINER}MB, CPU 核心數 x ${CONTAINERS_PER_CPU})，至少 ${MIN_CONTAINERS})"
+    echo "                             (預設: min((可用記憶體 - 4GB) / 1GB, CPU 核心數 x 3)，至少 14，見 ducker_sizing.sh)"
     echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1 和 CPU 核心數取小的)"
     echo "  -o, --options <選項>       額外的 ducktape 選項，例如 -o '--no-teardown'"
     echo "  -w, --work-dir <路徑>      工作目錄 (預設: <log 根目錄>/e2e-work)"
@@ -116,6 +111,7 @@ if [[ "$WORK_DIR" == "$PROJECT_DIR" || "$WORK_DIR" == "$PROJECT_DIR"/* ]]; then
     exit 1
 fi
 command -v rsync &> /dev/null || { echo "錯誤: 需要 rsync"; exit 1; }
+[ -f "$SIZING_SH" ] || { echo "錯誤: 找不到 $SIZING_SH (這支腳本要放在 clip repo 的 kafka/ 底下)"; exit 1; }
 
 # ==========================================
 # 3. 把 -t 的名稱解析成 ducktape 的測試路徑
@@ -205,45 +201,11 @@ else
 fi
 [ -n "$EXTRA_OPTIONS" ] && DUCKTAPE_OPTIONS+=" $EXTRA_OPTIONS"
 
-# 依目前可用的記憶體和 CPU 決定容器數和平行度。要在關掉舊的 ducker 容器之後才呼叫，
-# 不然它們占的記憶體會被算成不可用。ducker 的 --memory (預設 2000m) 只是上限，實際用得少很多，
-# 所以記憶體用 MB_PER_CONTAINER 估；CPU 才是比較緊的資源
+# 要在關掉舊的 ducker 容器之後才呼叫，不然它們占的記憶體會被算成不可用
 compute_parallelism() {
-    local avail_mb n by_mem by_cpu cpus note=""
-    cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-    if [ -f /proc/meminfo ]; then
-        avail_mb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1024 ))
-    else
-        avail_mb=$(( $(sysctl -n hw.memsize) / 1024 / 1024 ))
-    fi
-    by_mem=$(( (avail_mb - RESERVED_MB) / MB_PER_CONTAINER ))
-    by_cpu=$(( cpus * CONTAINERS_PER_CPU ))
-    if [ -z "$NUM_CONTAINERS" ]; then
-        n=$by_mem
-        [ "$by_cpu" -lt "$n" ] && n=$by_cpu
-        if [ "$n" -lt "$MIN_CONTAINERS" ]; then
-            note="，資源不夠，仍用最少的 ${MIN_CONTAINERS} 個"
-            n=$MIN_CONTAINERS
-        fi
-        NUM_CONTAINERS=$n
-    else
-        note="，由 -n 指定"
-    fi
-    # ducktape 本來就會等空閒 node 夠了才排下一個測試，max-parallel 只是上限。
-    # 容器數 - 1 是因為 ducker01 只跑 ducktape；再用 CPU 核心數壓住，同時跑太多測試機器太忙會出現假的 timeout
-    local pnote
-    if [ -z "$MAX_PARALLEL" ]; then
-        MAX_PARALLEL=$(( NUM_CONTAINERS - 1 ))
-        [ "$MAX_PARALLEL" -gt "$cpus" ] && MAX_PARALLEL=$cpus
-        [ "$MAX_PARALLEL" -lt 1 ] && MAX_PARALLEL=1
-        pnote="min(容器數 - 1, ${cpus} 核心)"
-    else
-        pnote="由 -j 指定"
-    fi
-    echo "🧮 容器數 ${NUM_CONTAINERS}${note}"
-    echo "   記憶體: (可用 ${avail_mb}MB - 預留 ${RESERVED_MB}MB) / ${MB_PER_CONTAINER}MB = ${by_mem}"
-    echo "   CPU: ${cpus} 核心 x ${CONTAINERS_PER_CPU} = ${by_cpu}"
-    echo "   max-parallel ${MAX_PARALLEL} (${pnote})"
+    local sizing
+    sizing=$(bash "$SIZING_SH" "$NUM_CONTAINERS" "$MAX_PARALLEL" 9>&-) || exit 1
+    read -r NUM_CONTAINERS MAX_PARALLEL <<< "$sizing"
     DUCKTAPE_OPTIONS="--max-parallel $MAX_PARALLEL $DUCKTAPE_OPTIONS"
 }
 
