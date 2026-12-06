@@ -118,6 +118,19 @@ fi
 command -v rsync &> /dev/null || { echo "錯誤: 需要 rsync"; exit 1; }
 [ -f "$SIZING_SH" ] || { echo "錯誤: 找不到 $SIZING_SH (這支腳本要放在 clip repo 的 kafka/ 底下)"; exit 1; }
 
+# 3.9 到 4.1 的 ducker-ak 只會呼叫 docker。機器上只有 podman 時，把 kafka-e2e workflow 用的同一個
+# docker shim 放到這支腳本自己的 PATH 上 (只影響這次執行和它啟動的程序，不會改到 terminal)，
+# 並設 CONTAINER_RUNTIME=podman 讓 4.2 以後的 ducker-ak 直接用 podman，不經過 shim
+DOCKER_SHIM="$SCRIPT_DIR/../.github/scripts/kafka/docker-shim.sh"
+if ! command -v docker &> /dev/null && command -v podman &> /dev/null; then
+    [ -f "$DOCKER_SHIM" ] || { echo "錯誤: 找不到 $DOCKER_SHIM"; exit 1; }
+    SHIM_DIR="$LOG_ROOT/.docker-shim"
+    mkdir -p "$SHIM_DIR" && install -m 755 "$DOCKER_SHIM" "$SHIM_DIR/docker"
+    export PATH="$SHIM_DIR:$PATH"
+    export CONTAINER_RUNTIME="${CONTAINER_RUNTIME:-podman}"
+    echo "🐳 找不到 docker，用 podman (舊版 ducker-ak 經過 docker shim)"
+fi
+
 # ==========================================
 # 3. 把 -t 的名稱解析成 ducktape 的測試路徑
 # ==========================================
