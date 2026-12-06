@@ -11,13 +11,15 @@
 # max-parallel = min(容器數 - 1, CPU 核心數)。ducker01 只跑 ducktape，所以扣 1；
 # ducktape 本來就會等空閒 node 夠了才排下一個測試，max-parallel 只是上限
 #
-# 係數是在 24 核 / 135GB 的機器跑 connect_distributed_test 量到的：49 個容器時每個容器實際用約 0.7GB，
-# CPU 平均約五成。ducker 的 --memory (預設 2000m) 只是上限，實際用得少很多，所以記憶體估 1GB 留點餘裕；
-# CPU 才是比較緊的資源，每核心 3 個容器 CPU 約七成五，再多會開始出現假的 timeout
+# 係數來自跑 connect_distributed_test 的實測：
+# - 24 核 / 135GB 的實體機，49 個容器 (每核心約 2 個)：每個容器實際用約 0.7GB，CPU 平均約五成，128 個測試全過
+# - 16 核的 VM，48 個容器 (每核心 3 個)：Connect worker 在 startup timeout 內等不到 "Joined group"
+# ducker 的 --memory (預設 2000m) 只是上限，實際用得少很多，所以記憶體估 1GB 留點餘裕；
+# CPU 才是比較緊的資源，每核心 2 個容器
 
 RESERVED_MB=4096       # 留給系統、runner 和 host 上的 gradle build
 MB_PER_CONTAINER=1024
-CONTAINERS_PER_CPU=3
+CONTAINERS_PER_CPU=2
 MIN_CONTAINERS=14      # ducker-ak 的預設值，部分測試需要十幾個 node
 
 containers="${1:-}"
