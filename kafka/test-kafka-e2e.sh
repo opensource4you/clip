@@ -243,14 +243,30 @@ IMAGE_NAME="ducker-ak:$(git -C "$PROJECT_DIR" log -1 --format=%h -- tests/docker
 # ==========================================
 mkdir -p "$LOG_ROOT"
 # 會留下常駐程序的指令 (gradle daemon、podman) 一律用 9>&- 關掉這個 fd，
-# 不然腳本結束後它們還握著 lock，下一次就跑不起來
+# 不然腳本結束後它們還握著 lock。萬一還是有程序繼承到 (例如舊版腳本留下的)，
+# 檔案裡記的 PID 已經不是活著的 test-kafka-e2e，就當作殘留，換一個新的 lock 檔
 LOCK_FILE="$LOG_ROOT/.e2e.lock"
-exec 9> "$LOCK_FILE"
+lock_owner_alive() {
+    local pid
+    pid=$(cat "$LOCK_FILE" 2>/dev/null)
+    [[ "$pid" =~ ^[0-9]+$ ]] && ps -p "$pid" -o args= 2>/dev/null | grep -q 'test-kafka-e2e'
+}
+exec 9>> "$LOCK_FILE"
 if ! flock -n 9; then
-    echo "錯誤: 另一個 test-kafka-e2e 正在跑 (ducker 容器是全域的，不能同時跑兩組)"
-    echo "      握著 lock 的程序: fuser -v $LOCK_FILE"
-    exit 1
+    if lock_owner_alive; then
+        echo "錯誤: 另一個 test-kafka-e2e 正在跑 (PID $(cat "$LOCK_FILE"))，ducker 容器是全域的，不能同時跑兩組"
+        exit 1
+    fi
+    echo "🔓 lock 被殘留的程序握著 (不是 test-kafka-e2e)，換一個新的 lock 檔"
+    exec 9>&-
+    rm -f "$LOCK_FILE"
+    exec 9>> "$LOCK_FILE"
+    if ! flock -n 9; then
+        echo "錯誤: 拿不到 lock，請用 fuser -v $LOCK_FILE 看是誰握著"
+        exit 1
+    fi
 fi
+echo $$ > "$LOCK_FILE"
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)"
 LOG_DIR="$LOG_ROOT/e2e-$RUN_ID"
@@ -275,8 +291,9 @@ collect() {
     tar -C "$LOG_DIR" -czf "$LOG_DIR/e2e-bundle.tar.gz" "${parts[@]}" 2>/dev/null
 }
 
+# 放到獨立的 session 跑：中斷時使用者多按幾次 Ctrl+C 也打不斷它，不會只關掉一半的容器
 down() {
-    [ -x "$DUCKER" ] && "$DUCKER" down -f -q &> /dev/null 9>&-
+    [ -x "$DUCKER" ] && setsid -w "$DUCKER" down -f -q < /dev/null &> /dev/null 9>&-
 }
 
 on_interrupt() {
