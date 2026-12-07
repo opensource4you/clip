@@ -57,6 +57,9 @@ people.json 格式（每個人都查全部 repo）：
 Review 分只把「實質意見」當成有在認真 review 的證據：非 nit 的行內留言，或 40 字以上的結論。短留言和只挑格式的
 nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度分打折，而且不觸發 request changes、首評、帶非 committer 的加分。
 整個 PR 都沒有實質意見的 approve（純蓋章）只拿 approve_only 的一點分，不拿 approved_merged。
+事後審查：本人在這個 PR 上的第一則留言晚於 merge 時間（merge 之後才回頭看）。分數照算，但標成 post_merge、
+在明細裡另外列一段、總表另外一欄，不和 merge 前就參與的 review 混在一起看深度比例：事後留言天生不會是首評、
+不會讓 PR 再更新、也不是本人 approve，混在一起會讓常回頭看已 merge PR 的人看起來 review 很淺。
 
 多 repo 的合併規則：總分各 repo 相加；品質分把該人所有 repo 的 PR 放在一起取前 N。
 """
@@ -634,7 +637,7 @@ def score(pr):
     pr["counted"] = round(s * PR_BUCKET_FACTOR[pr["bucket"]] * PR_STATE_FACTOR[state], 2)
 
 
-def review_score(pr, mine, acted_on=False, first_reviewer=False):
+def review_score(pr, mine, acted_on=False, first_reviewer=False, post_merge=False):
     """mine 是本人在這個（別人開的）PR 上的留言，回傳該 PR 的 review 分數。
     分數 = 留言深度（對數、非 committer 倍率）＋ 固定加分（approve 且 merge、request changes、首評、深度 review、帶非 committer、起作用）。
     沒有實質意見的 approve 只拿 approve_only（純蓋章分），不拿 approved_merged。"""
@@ -692,11 +695,14 @@ def review_score(pr, mine, acted_on=False, first_reviewer=False):
         s += W["mentored"]; reasons.append("mentored")
     if acted_on:
         s += W["acted_on"]; reasons.append("acted_on")
+    # 事後審查只是標記，不加分也不扣分（見檔頭說明）
+    if post_merge:
+        reasons.append("post_merge")
     short_n = sum(1 for c in mine if c["type"] != "review" and is_nit(c["body"]))
     return {
         "number": pr["number"], "title": pr["title"], "author": pr["author"], "url": pr["url"],
         "merged_at": pr["merged_at"], "author_association": assoc, "acted_on": acted_on,
-        "first_reviewer": first_reviewer, "mentored": bool(mentored),
+        "first_reviewer": first_reviewer, "mentored": bool(mentored), "post_merge": bool(post_merge),
         "substantive": has_sub, "inline_substantive": cnt["inline_sub"],
         "review_comments": cnt["review_comment"], "issue_comments": cnt["issue_comment"],
         "reviews": cnt["review"], "review_states": sorted(st for st in states if st),
@@ -1186,11 +1192,14 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
 
         # 誰在這個 PR 上有留言
         by_user = {}
+        first_any = {}   # 每個人在這個 PR 上最早的一則留言，不受區間限制（判斷是不是 merge 之後才第一次出現）
         for kind, rows, tkey in (("issue_comment", issue_c, "created_at"),
                                  ("review_comment", review_c, "created_at"),
                                  ("review", reviews, "submitted_at")):
             for c in rows:
                 u = login(c)
+                if u in user_set and c.get(tkey) and (u not in first_any or c[tkey] < first_any[u]):
+                    first_any[u] = c[tkey]
                 if u not in user_set or not in_range(c.get(tkey), since, until):
                     continue
                 by_user.setdefault(u, []).append({
@@ -1251,7 +1260,9 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
                                 for c in rows
                                 if login(c) not in (u, author) and not is_bot(login(c)) and is_sub(c, kind)]
                 first_rv = not others_first or first < min(others_first)
-            out[u] = (mine, None, review_score(pr, mine, acted, first_rv), None, None)
+            # 事後審查：本人在這個 PR 上最早的留言就已經晚於 merge 時間。merge 前留過言、merge 後又補幾句的不算
+            post = bool(pr["merged_at"]) and first_any.get(u, "") > pr["merged_at"]
+            out[u] = (mine, None, review_score(pr, mine, acted, first_rv, post), None, None)
 
         # 3b. 受評者自己開的 PR
         if author in user_set:
@@ -1346,6 +1357,7 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
             "reviewed_first": sum(1 for r in reviewed if r["first_reviewer"]),
             "reviewed_noncommitter": sum(1 for r in reviewed if r["author_association"] in NON_COMMITTER),
             "mentored": sum(1 for r in reviewed if r["mentored"]),
+            "reviewed_post_merge": sum(1 for r in reviewed if r["post_merge"]),
             "own_prs": d["own_prs"],
         }
     return results
@@ -1408,6 +1420,11 @@ def metrics(scored, reviewed, stats, baselines=(BASELINE_PR_DEFAULT, BASELINE_RE
         "best_pr": scored[0] if scored else None,
         "best_review": reviewed[0] if reviewed else None,
         "deep_reviews": sum(1 for r in reviewed if r["review_comments"] >= DEEP_REVIEW_INLINE),
+        # 事後審查另外算：深度比例要看 merge 前就參與的 review，不要被事後留言灌大分母
+        "n_post_merge": sum(1 for r in reviewed if r["post_merge"]),
+        "n_pre_merge": sum(1 for r in reviewed if not r["post_merge"]),
+        "deep_pre_merge": sum(1 for r in reviewed
+                              if not r["post_merge"] and r["review_comments"] >= DEEP_REVIEW_INLINE),
         "inline_per_pr": (stats["review_comments"] / len(reviewed)) if reviewed else 0.0,
     }
 
@@ -1441,6 +1458,8 @@ def summary_lines(scored, reviewed, stats, m, title, show_repo=False, issues=Non
         f"- 第一個留實質意見的 PR：{stats['reviewed_first']} 個",
         f"- 深度 review（行內 {DEEP_REVIEW_INLINE} 則以上，每個 +{REVIEW_WEIGHTS['deep_review']:g}）：{m['deep_reviews']} 個"
         + (f"，最佳 review：{m['best_review']['score']:+.1f}（#{m['best_review']['number']} {m['best_review']['title']}）" if m["best_review"] else ""),
+        f"- 事後審查（merge 之後才第一次留言，分數照算、另外列）：{m['n_post_merge']} 個；"
+        f"merge 前就參與的 review：{m['n_pre_merge']} 個，其中深度 review {m['deep_pre_merge']} 個",
     ]
     tag = (lambda r: f"{r['repo']} " if show_repo else "")
     if scored:
@@ -1451,9 +1470,13 @@ def summary_lines(scored, reviewed, stats, m, title, show_repo=False, issues=Non
                   "open": "、未 merge", "closed": "、已關閉"}[r["pr_state"]]
             lines.append(f"- [{r['score']:+g} → {r['counted']:+g} {kind}{st}] {tag(r)}#{r['number']} {r['title']}"
                          f"　（{', '.join(r['score_reasons']) or '無加減分'}）")
-    if reviewed:
-        lines += ["", "Review 過的 PR 評分（由高到低）", ""]
-        for r in reviewed:
+    # merge 前就參與的 review 和事後審查分兩段列，各自由高到低
+    for head, part in (("Review 過的 PR 評分（由高到低）", [r for r in reviewed if not r["post_merge"]]),
+                       ("事後審查的 PR 評分（merge 之後才第一次留言；由高到低）", [r for r in reviewed if r["post_merge"]])):
+        if not part:
+            continue
+        lines += ["", head, ""]
+        for r in part:
             detail = (f"行內 {r['review_comments']}（實質 {r.get('inline_substantive', 0)}）、一般 {r['issue_comments']}、結論 {r['reviews']}"
                       + (f"、{', '.join(r['score_reasons'])}" if r["score_reasons"] else ""))
             lines.append(f"- [{r['score']:+.2f}] {tag(r)}#{r['number']} {r['title']}　（{detail}）")
@@ -1468,7 +1491,7 @@ def summary_lines(scored, reviewed, stats, m, title, show_repo=False, issues=Non
 
 STAT_KEYS = ("commits", "comment_prs", "issue_comments", "review_comments", "reviews",
              "comments_total", "backport_own", "backport_review", "reviewed_newcomer", "reviewed_acted",
-             "reviewed_first", "reviewed_noncommitter", "mentored")
+             "reviewed_first", "reviewed_noncommitter", "mentored", "reviewed_post_merge")
 
 
 def combine(results):
@@ -1544,7 +1567,8 @@ def dump_user(path, user, repos, results, scored, reviewed, stats, m, since, unt
             if c["type"] == "review":
                 label = f"review {c['review_state'] or ''}".strip()
                 if not body:
-                    lines.append(f"- {when} [{label}]（無文字）")
+                    after = "] [merge 後" if c["pr_author"] != user and c["pr_merged"] and (c["date"] or "") > c["pr_merged"] else ""
+                    lines.append(f"- {when} [{label}{after}]（無文字）")
                     continue
             elif c["type"] == "review_comment":
                 label = f"行內 {c['path']}" + (f":{c['line']}" if c["line"] else "")
@@ -1552,6 +1576,8 @@ def dump_user(path, user, repos, results, scored, reviewed, stats, m, since, unt
                 label = "一般留言"
             if c["type"] != "review" and is_nit(body):
                 label += "] [nit"
+            if c["pr_author"] != user and c["pr_merged"] and (c["date"] or "") > c["pr_merged"]:
+                label += "] [merge 後"
             lines.append(f"- {when} [{label}]")
             if c.get("hunk"):
                 lines.append("  ```diff")
@@ -1755,8 +1781,8 @@ def main():
            + (f"，描述少於 {ISSUE_WEIGHTS['min_desc']} 字不算" if ISSUE_WEIGHTS['min_desc'] else ""),
            f"品質分基準值（樣本不足時補入）：PR {baselines[0]:.2f}、review {baselines[1]:.2f}（全體中位數）；沒有活動就是 0", "",
            "## 總表（依總分排序）", "",
-           "| 人 | 總分 | review | 出題 | 重要 PR | 一般 PR | 品質分 | PR merge/開 | 重要 | Review PR | 深度 | 帶非 committer | 出題被接走（接走的人） | 主要 repo |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "| 人 | 總分 | review | 出題 | 重要 PR | 一般 PR | 品質分 | PR merge/開 | 重要 | Review PR | 事後審查 | 深度 | 帶非 committer | 出題被接走（接走的人） | 主要 repo |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     if skipped:
         out.insert(3, "無法存取而跳過的 repo：" + "、".join(skipped))
     for p, m, results, scored, reviewed, stats in rows:
@@ -1764,7 +1790,7 @@ def main():
         out.append(f"| {p['user']} | {m['total']:+.1f} | {m['rv_total']:+.1f} | {m['iss_total']:+.1f} | {m['imp_total']:+.1f} "
                    f"| {m['gen_total']:+.1f} | {fmt(m['q_total'])} "
                    f"| {m['n_merged']}/{m['n_pr']} | {m['n_important']} "
-                   f"| {m['n_reviewed']} | {m['deep_reviews']} | {stats['mentored']} "
+                   f"| {m['n_reviewed']} | {m['n_post_merge']} | {m['deep_reviews']} | {stats['mentored']} "
                    f"| {m['n_issues']}（非 committer {m['n_issues_nc']}、社群 {m['n_issues_member']}） "
                    f"| {main} |")
     out += ["", f"## 全體活動量（{len(rows)} 人加總，原始數字不計分）", "",
