@@ -57,7 +57,8 @@ people.json 格式（每個人都查全部 repo）：
 Review 分只把「實質意見」當成有在認真 review 的證據：非 nit 的行內留言，或 40 字以上的結論。短留言和只挑格式的
 nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度分打折，而且不觸發 request changes、首評、帶非 committer 的加分。
 整個 PR 都沒有實質意見的 approve（純蓋章）只拿 approve_only 的一點分，不拿 approved_merged。
-事後審查：本人在這個 PR 上的第一則留言晚於 merge 時間（merge 之後才回頭看）。分數照算，但標成 post_merge、
+事後審查：本人在這個 PR 上的第一則留言晚於 merge 時間（merge 之後才回頭看）。分數照算（只有 mentored 不給，
+因為 PR 不是本人帶到 merge 的），但標成 post_merge、
 在明細裡另外列一段、總表另外一欄，不和 merge 前就參與的 review 混在一起看深度比例：事後留言天生不會是首評、
 不會讓 PR 再更新、也不是本人 approve，混在一起會讓常回頭看已 merge PR 的人看起來 review 很淺。
 
@@ -136,7 +137,8 @@ REVIEW_WEIGHTS = {
     "comment_log_scale": 1.5,
     "first_reviewer": 1.0,      # 這個 PR 上第一個留下實質意見的人（非 nit 的行內意見或 40 字以上結論；純 approve、只有 nit、沒文字的 request changes 都不算）
     "acted_on": 1.0,            # 留下實質意見後 PR 有再 push 新 commit（可能是 review 起了作用，訊號不確定所以分數低，每個 PR 一次）
-    "mentored": 8.0,            # 帶非 committer：作者不是 committer、本人留 MENTOR_MIN_INLINE 則以上非 nit 的行內意見、PR 最後 merge。原 4.0
+    "mentored": 8.0,            # 帶非 committer：作者不是 committer、本人留 MENTOR_MIN_INLINE 則以上非 nit 的行內意見、PR 最後 merge，
+                                # 而且不是事後審查（merge 之後才第一次留言的不算帶到 merge）。原 4.0
                                 # 原本 request changes 也能單獨觸發，但一句「fix lint」的 request changes 就拿 +8 太鬆，已拿掉
     "deep_review": 3.0,         # 深度 review：行內留言達 DEEP_REVIEW_INLINE 則（每個 PR 一次）。留言的對數分壓得很扁，這裡把深度拉開
     "newcomer_factor": 1.5,     # 作者是第一次貢獻者或沒有關聯的人，留言深度的部分乘上這個倍數（固定加分不乘）
@@ -689,13 +691,14 @@ def review_score(pr, mine, acted_on=False, first_reviewer=False, post_merge=Fals
         s += W["deep_review"]; reasons.append("deep_review")
     # 帶非 committer：要有 MENTOR_MIN_INLINE 則以上實質行內意見才算。原本「或 request changes」會讓
     # 一句「please fix lint」的 request changes 也拿到 +8，所以改成 request changes 只是附帶條件，不能單獨觸發
-    mentored = (assoc in NON_COMMITTER and pr["merged_at"]
+    # 事後審查不算：merge 之後才第一次留言，PR 不是本人帶到 merge 的
+    mentored = (assoc in NON_COMMITTER and pr["merged_at"] and not post_merge
                 and cnt["inline_sub"] >= MENTOR_MIN_INLINE)
     if mentored:
         s += W["mentored"]; reasons.append("mentored")
     if acted_on:
         s += W["acted_on"]; reasons.append("acted_on")
-    # 事後審查只是標記，不加分也不扣分（見檔頭說明）
+    # 事後審查只是標記，本身不加分也不扣分（見檔頭說明）；唯一的影響是上面的 mentored 不給
     if post_merge:
         reasons.append("post_merge")
     short_n = sum(1 for c in mine if c["type"] != "review" and is_nit(c["body"]))
@@ -1458,7 +1461,7 @@ def summary_lines(scored, reviewed, stats, m, title, show_repo=False, issues=Non
         f"- 第一個留實質意見的 PR：{stats['reviewed_first']} 個",
         f"- 深度 review（行內 {DEEP_REVIEW_INLINE} 則以上，每個 +{REVIEW_WEIGHTS['deep_review']:g}）：{m['deep_reviews']} 個"
         + (f"，最佳 review：{m['best_review']['score']:+.1f}（#{m['best_review']['number']} {m['best_review']['title']}）" if m["best_review"] else ""),
-        f"- 事後審查（merge 之後才第一次留言，分數照算、另外列）：{m['n_post_merge']} 個；"
+        f"- 事後審查（merge 之後才第一次留言，分數照算但不算帶非 committer、另外列）：{m['n_post_merge']} 個；"
         f"merge 前就參與的 review：{m['n_pre_merge']} 個，其中深度 review {m['deep_pre_merge']} 個",
     ]
     tag = (lambda r: f"{r['repo']} " if show_repo else "")
