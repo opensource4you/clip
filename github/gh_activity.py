@@ -19,10 +19,11 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
   python gh_activity.py --config people.json --cache-pull --cache-push    # 跑之前先從 GitHub 拉快取、跑完再推回去（見下方「快取的遠端備份」）
   python gh_activity.py --cache-pull                                       # 只拉快取，不跑評比（--cache-push 同理）
 
-快取的遠端備份：整個快取目錄打包成一個 tar.gz，放在 opensource4you/clip 的 Release（tag 是 cache）底下當附件，
+快取的遠端備份：整個快取目錄打包成一個 tar.zst，放在 opensource4you/clip 的 Release（tag 是 cache）底下當附件，
 不進 git 歷史。要換 repo 用 --cache-repo 或環境變數 GH_ACTIVITY_CACHE_REPO。
-需要裝 GitHub CLI（gh）；拉不需要權限，推的話 gh 用的身分對那個 repo 要有寫入權限。
+需要裝 GitHub CLI（gh）和 zstd；拉不需要權限，推的話 gh 用的身分對那個 repo 要有寫入權限。
   - --cache-pull：開跑前下載並解開。本機已有而且比較新的檔案不會被蓋掉，所以和本機快取是合併，不是取代。
+    Release 上只有舊格式（tar.gz）時會改抓舊的，所以換格式之前推上去的備份還能用。
   - --cache-push：全部 repo 抓完之後打包上傳，覆蓋舊的附件。Release 不存在會自動建立（repo 至少要有一個 commit）。
   - 兩個一起給就是「拉 → 跑 → 推」，換機器或多人輪流跑都接得上。
 
@@ -223,13 +224,20 @@ def _cache_path(url):
     return os.path.join(CACHE_DIR, hashlib.sha1(url.encode()).hexdigest() + ".json")
 
 
-# ---- 快取的遠端備份：打包成一個 tar.gz，放在某個 GitHub repo 的 Release 附件 ------------------
+# ---- 快取的遠端備份：打包成一個 tar.zst，放在某個 GitHub repo 的 Release 附件 -----------------
 # 用 gh CLI 而不是自己打 API：下載附件要跟著轉址到儲存服務、上傳走另一個 host，gh 都處理好了，
 # 而且 gh 有自己的登入身分，不必讓抓資料用的唯讀 GITHUB_TOKEN 多開寫入權限。
 CACHE_REPO = "opensource4you/clip"          # 預設放快取備份的 repo，可用 --cache-repo 或 GH_ACTIVITY_CACHE_REPO 改
 CACHE_TAG = "cache"                         # Release 的 tag，只是放附件的容器，和程式版本無關
-CACHE_ASSET = "gh_activity_cache.tar.gz"
+CACHE_ASSET = "gh_activity_cache.tar.zst"
+CACHE_ASSET_OLD = "gh_activity_cache.tar.gz"   # 換成 zstd 之前的格式，只有 --cache-pull 還認得
 CACHE_ASSET_MAX = 2 * 1024 ** 3             # Release 單一附件的大小上限
+# 快取是十幾萬個小 JSON，重複的內容（URL 樣板、user / repo 物件）散在不同檔案、彼此隔很遠。gzip 只回頭看
+# 32 KB 所以吃不到；zstd 把視窗開到 2 GB（--long=31）才壓得下去：8.4 GiB 的快取 gzip 是 1356 MB、
+# zstd -10 --long=27 是 801 MiB、zstd -15 --long=31 是 446 MiB，而且比 gzip 快。
+# 代價是壓和解都要多 2 GB 左右的記憶體，解的時候也要帶同樣的 --long。
+CACHE_ZSTD_LEVEL = 15
+CACHE_ZSTD_LONG = 31
 
 
 def _gh(*args):
@@ -242,20 +250,24 @@ def _gh_error(r):
     return (r.stderr or r.stdout).strip().splitlines()[-1:] or ["（沒有錯誤訊息）"]
 
 
-def cache_pull(repo):
-    """從 repo 的 Release 下載快取並解到 CACHE_DIR。本機已有且不比遠端舊的檔案保留不動（合併，不是取代）。
-    下載不到（第一次用、還沒推過）只警告，照常往下跑。"""
-    t0 = time.time()
-    print(f"下載快取：{repo} 的 release {CACHE_TAG} ...", file=sys.stderr)
-    with tempfile.TemporaryDirectory() as tmp:
-        r = _gh("release", "download", CACHE_TAG, "-R", repo, "-p", CACHE_ASSET, "-D", tmp)
-        path = os.path.join(tmp, CACHE_ASSET)
-        if r.returncode or not os.path.exists(path):
-            print(f"  沒有拉到快取（{_gh_error(r)[0]}），用本機現有的快取繼續", file=sys.stderr)
-            return False
-        size, new, kept = os.path.getsize(path), 0, 0
-        root = os.path.realpath(CACHE_DIR)
-        with tarfile.open(path) as tar:
+def _need_zstd():
+    if not shutil.which("zstd"):
+        sys.exit("--cache-pull / --cache-push 需要 zstd（dnf install zstd / apt install zstd / brew install zstd）")
+
+
+def _unpack_cache(path):
+    """把壓縮檔（tar.zst，或舊的 tar.gz）解到 CACHE_DIR，回傳（寫入幾個, 本機較新而保留幾個）。
+    本機已有且不比壓縮檔裡舊的檔案保留不動。"""
+    new, kept, proc = 0, 0, None
+    root = os.path.realpath(CACHE_DIR)
+    if path.endswith(".zst"):
+        _need_zstd()
+        proc = subprocess.Popen(["zstd", "-d", "-q", "-c", f"--long={CACHE_ZSTD_LONG}", path], stdout=subprocess.PIPE)
+        tar = tarfile.open(fileobj=proc.stdout, mode="r|")
+    else:
+        tar = tarfile.open(path)
+    try:
+        with tar:
             for m in tar:
                 # 只收一般檔案、只收 .json、不准跑出快取目錄：壓縮檔是從網路來的，不照單全收
                 dest = os.path.realpath(os.path.join(root, m.name))
@@ -270,7 +282,73 @@ def cache_pull(repo):
                 os.utime(dest + ".tmp", (m.mtime, m.mtime))
                 os.replace(dest + ".tmp", dest)
                 new += 1
-    print(f"  {size / 1e6:.1f} MB，寫入 {new} 個檔案、本機較新而保留 {kept} 個，{time.time() - t0:.1f}s", file=sys.stderr)
+    finally:
+        if proc:
+            proc.stdout.close()
+            if proc.wait():
+                raise OSError(f"zstd 解壓失敗（exit {proc.returncode}）")
+    return new, kept
+
+
+def _pack_cache(path):
+    """把 CACHE_DIR 底下的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
+    _need_zstd()
+    todo = sorted(os.path.join(d, name) for d, _, files in os.walk(CACHE_DIR)
+                  for name in files if name.endswith(".json"))   # 跳過寫到一半的 .tmp
+    total, done, n, tty = sum(os.path.getsize(f) for f in todo if os.path.exists(f)), 0, 0, sys.stderr.isatty()
+    print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB）...", file=sys.stderr)
+    # tar 直接串給 zstd，不落地成未壓縮的 tar（那會多佔好幾 GB 的暫存空間）
+    proc = subprocess.Popen(["zstd", "-q", "-f", "-T0", f"-{CACHE_ZSTD_LEVEL}", f"--long={CACHE_ZSTD_LONG}", "-o", path],
+                            stdin=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
+            for full in todo:
+                try:
+                    done += os.path.getsize(full)
+                    tar.add(full, arcname=os.path.relpath(full, CACHE_DIR)); n += 1
+                except BrokenPipeError:
+                    raise                      # zstd 自己死了，再餵也沒用
+                except OSError:
+                    pass                       # 檔案剛好被刪掉之類的，跳過
+                if tty and (n % 200 == 0 or n == len(todo)):
+                    print(f"\r  打包中 {n}/{len(todo)}（{100 * done // max(total, 1)}%）", end="", file=sys.stderr, flush=True)
+    except BrokenPipeError:
+        pass                                   # 原因看下面 zstd 的 exit code
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        rc = proc.wait()
+        if tty:
+            print(file=sys.stderr)
+    if rc:
+        raise OSError(f"zstd 壓縮失敗（exit {rc}）")
+    return n
+
+
+def cache_pull(repo):
+    """從 repo 的 Release 下載快取並解到 CACHE_DIR。本機已有且不比遠端舊的檔案保留不動（合併，不是取代）。
+    下載不到（第一次用、還沒推過）只警告，照常往下跑。"""
+    t0 = time.time()
+    print(f"下載快取：{repo} 的 release {CACHE_TAG} ...", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        # 先找新格式；Release 上只有換格式之前推的 tar.gz 就抓那個
+        for asset in (CACHE_ASSET, CACHE_ASSET_OLD):
+            r = _gh("release", "download", CACHE_TAG, "-R", repo, "-p", asset, "-D", tmp)
+            path = os.path.join(tmp, asset)
+            if not r.returncode and os.path.exists(path):
+                break
+        else:
+            print(f"  沒有拉到快取（{_gh_error(r)[0]}），用本機現有的快取繼續", file=sys.stderr)
+            return False
+        size = os.path.getsize(path)
+        try:
+            new, kept = _unpack_cache(path)
+        except (OSError, tarfile.TarError) as e:
+            print(f"  快取解不開（{e}），用本機現有的快取繼續", file=sys.stderr)
+            return False
+    print(f"  {asset} {size / 1e6:.1f} MB，寫入 {new} 個檔案、本機較新而保留 {kept} 個，{time.time() - t0:.1f}s", file=sys.stderr)
     return True
 
 
@@ -279,23 +357,12 @@ def cache_push(repo):
     t0 = time.time()
     print(f"上傳快取：{repo} 的 release {CACHE_TAG} ...", file=sys.stderr)
     with tempfile.TemporaryDirectory() as tmp:
-        path, n = os.path.join(tmp, CACHE_ASSET), 0
-        todo = [os.path.join(d, name) for d, _, files in os.walk(CACHE_DIR)
-                for name in files if name.endswith(".json")]   # 跳過寫到一半的 .tmp
-        total, done, tty = sum(os.path.getsize(f) for f in todo if os.path.exists(f)), 0, sys.stderr.isatty()
-        print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB）...", file=sys.stderr)
-        # tarfile 預設壓縮等級 9，幾 GB 的 JSON 要壓好幾分鐘；等級 6 快一倍左右，檔案只大一點
-        with tarfile.open(path, "w:gz", compresslevel=6) as tar:
-            for full in todo:
-                try:
-                    done += os.path.getsize(full)
-                    tar.add(full, arcname=os.path.relpath(full, CACHE_DIR)); n += 1
-                except OSError:
-                    pass
-                if tty and (n % 200 == 0 or n == len(todo)):
-                    print(f"\r  打包中 {n}/{len(todo)}（{100 * done // max(total, 1)}%）", end="", file=sys.stderr, flush=True)
-        if tty:
-            print(file=sys.stderr)
+        path = os.path.join(tmp, CACHE_ASSET)
+        try:
+            n = _pack_cache(path)
+        except OSError as e:
+            print(f"  打包失敗：{e}", file=sys.stderr)
+            return False
         size = os.path.getsize(path)
         if not n:
             print("  快取是空的，沒有東西可以上傳", file=sys.stderr)
