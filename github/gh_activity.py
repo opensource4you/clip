@@ -422,6 +422,7 @@ def _wait(seconds):
 
 
 _local = threading.local()
+NET_RETRIES = 6   # 連線中斷、或回應讀到一半斷掉（IncompleteRead）時最多試幾次；網路不穩時靠這個撐過去
 
 
 def _request(url, headers, method="GET", body=None):
@@ -435,18 +436,23 @@ def _request(url, headers, method="GET", body=None):
         conn = http.client.HTTPSConnection(u.netloc, timeout=60)
         _local.conn, _local.host = conn, u.netloc
     path = u.path + ("?" + u.query if u.query else "")
-    for attempt in (1, 2):
+    for attempt in range(1, NET_RETRIES + 1):
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
             return resp.status, resp.headers, resp.read()
-        except (http.client.HTTPException, OSError):
-            # 連線被對方關掉或壞了，重建一次再試
+        except (http.client.HTTPException, OSError) as e:
+            # 連線被對方關掉、壞了，或回應讀到一半斷掉：重建連線再試。
+            # 第一次失敗多半只是 keep-alive 連線過期，馬上重試；之後才是網路真的不穩，等久一點再試
             conn.close()
             conn = http.client.HTTPSConnection(u.netloc, timeout=60)
             _local.conn = conn
-            if attempt == 2:
+            if attempt == NET_RETRIES:
                 raise
+            if attempt > 1:
+                wait = min(5 * (attempt - 1), 30)
+                print(f"  連線中斷（{type(e).__name__}），{wait} 秒後重試（{attempt}/{NET_RETRIES}）：{url}", file=sys.stderr)
+                time.sleep(wait)
 
 
 SLOW_RETRIES = 2   # GitHub 回 422「處理逾時」時原地重試幾次
