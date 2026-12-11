@@ -32,7 +32,8 @@
 # Side effects (same as the manual workflow): the working tree is hard-reset,
 # untracked files are removed, <base-branch> is forced to match upstream, and
 # the PR changes are left UNSTAGED in the working tree when the script exits.
-# On merge conflict the script aborts the merge and exits 1.
+# On merge conflict the script aborts the merge and exits 1. If git refuses to
+# start the merge at all, the script prints git's own error and exits 1.
 
 set -euo pipefail
 
@@ -99,11 +100,21 @@ BEHIND="$(git rev-list --count "$PR_NUMBER..HEAD")"
 COMMITS="$(git log --format='- %h %s (%an, %as)' "$MERGE_BASE..$PR_NUMBER")"
 
 echo "==> Merging PR #$PR_NUMBER into $MAIN (no commit)"
-if ! git merge -q --no-commit --no-ff "$PR_NUMBER" >/dev/null 2>&1; then
-  echo "ERROR: PR #$PR_NUMBER conflicts with $MAIN @ $BASE_SHA in:" >&2
-  git diff --name-only --diff-filter=U | sed 's/^/  /' >&2
-  git merge --abort
-  echo "Merge aborted. Branch '$PR_NUMBER' is kept for inspection; ask the author to rebase." >&2
+# The merge is never committed, but `git merge --no-ff` still checks the
+# committer identity. Pass a placeholder so the script needs no git config on
+# a fresh machine or account.
+if ! MERGE_OUT="$(git -c user.name=pr-review -c user.email=pr-review@localhost \
+                    merge -q --no-commit --no-ff "$PR_NUMBER" 2>&1)"; then
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    echo "ERROR: PR #$PR_NUMBER conflicts with $MAIN @ $BASE_SHA in:" >&2
+    git diff --name-only --diff-filter=U | sed 's/^/  /' >&2
+    git merge --abort
+    echo "Merge aborted. Branch '$PR_NUMBER' is kept for inspection; ask the author to rebase." >&2
+  else
+    # No MERGE_HEAD: git refused to start the merge, so this is not a conflict.
+    echo "ERROR: git could not merge PR #$PR_NUMBER into $MAIN @ $BASE_SHA:" >&2
+    printf '%s\n' "$MERGE_OUT" | sed 's/^/  /' >&2
+  fi
   exit 1
 fi
 
