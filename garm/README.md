@@ -13,46 +13,74 @@
 
 user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那台 VM 向 GARM 領自己的識別證。長期的憑證不放 user data。
 
-## 1. 做 runner 的映像檔
+`garm` 是整套裡最重要的一台：不對外開放連線、ssh 只給管理的人、上面不裝別的東西、不跑測試。
 
-用乾淨的 Fedora cloud image 開一台暫時的 VM，跑 `build-runner-image.sh`，關機後做 snapshot，記下 snapshot 的 ID。
+## 目前的設定
 
-## 2. 安裝 GARM
+- `garm`：`d1.medium`（2 核 / 4 GB），Fedora，在 `public` 網路上，只有公開 IP。
+- runner 用乾淨的 `Fedora-Cloud-Base-Generic-44`，沒有另外做映像檔；runner 程式由 GARM 在開機時下載，
+  缺的工具由 workflow 自己裝。代價是從排隊到開始跑大約 4 分鐘。
+- `garm` 和 runner 都在 `default` 安全性群組。群組內互通，所以 runner 連得到 `garm` 的 9997；
+  9997 沒有對外開放，也不能開。
+- runner 和 GARM 之間目前走 HTTP（還沒加 TLS）。
 
-在 `garm` 上（2 核 / 4 GB，和 runner 同一個網路，security group 只讓 runner 的網段連 9997）：
+| scale set | flavor | 最多幾台 |
+|---|---|---|
+| `kafka-junit` | `d1.4xlarge`（32 核 / 64 GB） | 1 |
+| `kafka-e2e` | `d1.6xlarge`（48 核 / 160 GB） | 1 |
+
+配額（208 vCPU / 512 GB）裡卡住的是記憶體，調高上限前先算一下。
+
+## 從頭安裝
+
+### 1. 安裝 GARM
+
+在 `garm` 上。先在 OpenStack 後台建一組 application credential（角色 `member`，不勾「不受限制」），下載 `clouds.yaml` 放上去：
 
 ```bash
 sudo install -d -m 700 /etc/garm
-sudo vi /etc/garm/clouds.yaml     # application credential，不要貼到別的地方
-sudo ./setup-garm.sh --network-id <網路 ID> --url http://<內網 IP>:9997
+sudo install -m 600 -o root ~/clouds.yaml /etc/garm/clouds.yaml && rm ~/clouds.yaml
+curl -fsSLO https://raw.githubusercontent.com/opensource4you/clip/main/garm/setup-garm.sh && chmod +x setup-garm.sh
+sudo ./setup-garm.sh --network-id <public 網路的 ID> --url http://<garm 的 IP>:9997
 ```
 
-## 3. 接上 GitHub
+### 2. 初始化、接上 GitHub
+
+啟動後馬上初始化：第一個連上的人可以設定管理員。
 
 ```bash
-garm-cli init --name clip --url http://<內網 IP>:9997
+garm-cli init --name clip --url http://<garm 的 IP>:9997
 read -rs PAT        # 貼上 PAT 後按 Enter，不會顯示也不進 history
-garm-cli github credentials add --name clip-pat --description "runner 管理" \
+garm-cli github credentials add --name clip-pat --description "runner management" \
   --auth-type pat --pat-oauth-token "$PAT" --endpoint github.com
 unset PAT
 garm-cli org add --name opensource4you --credentials clip-pat --random-webhook-secret
 ```
 
-## 4. 建立 scale set
+PAT 是 fine-grained token：Resource owner 選 `opensource4you`，Organization permissions 只開 Self-hosted runners 的 Read and write。
+
+`garm-cli org show <ID>` 的 `Pool manager running` 要一兩分鐘才會變成 `true`，不用急著重啟。
+
+### 3. 建立 scale set
 
 ```bash
 garm-cli scaleset add --org <org 的 ID，garm-cli org list> \
-  --provider-name openstack --image <snapshot ID> --flavor <flavor 名稱> \
+  --provider-name openstack --image <映像檔 ID> --flavor d1.4xlarge \
   --name kafka-junit --runner-group clip --runner-prefix kafka-junit \
-  --min-idle-runners 0 --max-runners 2 --enabled
+  --min-idle-runners 0 --max-runners 1 --enabled
 ```
 
-workflow 用 `runs-on: kafka-junit`（scale set 的名字）。
+workflow 用 `runs-on: kafka-junit`（scale set 的名字）。換規格或上限：
+
+```bash
+garm-cli scaleset update <scale set ID> --flavor d1.6xlarge
+garm-cli scaleset update <scale set ID> --max-runners 2
+```
 
 ## 除錯
 
 ```bash
-journalctl -u garm -f
+sudo journalctl -u garm -f
 garm-cli scaleset runner list <scale set ID>
 garm-cli runner show <runner 名稱>      # 看開機每一步的狀態訊息
 ```
