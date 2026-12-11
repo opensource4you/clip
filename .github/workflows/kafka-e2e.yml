@@ -123,7 +123,7 @@ jobs:
           echo "tests: ${resolved:-all}"
           echo "RESOLVED_TC_PATHS=${resolved:-}" >> "$GITHUB_ENV"
 
-      # host 上的 JDK 25 要 Gradle 9.1 以後才能跑。
+      # VM 上沒有 JDK，build 用的 JDK 由 setup-java 裝：JDK 25 要 Gradle 9.1 以後才能跑，更舊的分支用 21。
       # podman 沒有 TTY 時解析不了短名稱，所以沒寫 registry 的映像檔要補上 docker.io/library/
       - name: Pick JDKs
         working-directory: kafka
@@ -134,6 +134,8 @@ jobs:
           echo "gradle wrapper: ${gradle:-unknown}"
           if [ "$(printf '%s\n' "$gradle" 9.1 | sort -V | head -n1)" != 9.1 ]; then
             echo "BUILD_JDK=21" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_JDK=25" >> "$GITHUB_ENV"
           fi
           if [ "$JDK" = auto ]; then
             image=$(sed -n 's/^default_jdk="\(.*\)"$/\1/p' tests/docker/ducker-ak)
@@ -145,7 +147,6 @@ jobs:
           echo "jdk_version=$image" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v6
-        if: env.BUILD_JDK != ''
         with:
           distribution: temurin
           java-version: ${{ env.BUILD_JDK }}
