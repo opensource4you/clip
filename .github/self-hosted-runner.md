@@ -44,6 +44,57 @@ VM 是乾淨的 Fedora cloud image，沒有另外做映像檔，缺的東西由 
   - build 用的 JDK：Gradle 9.1 以後用 25，更舊的分支（3.9 到 4.1）用 21。
 - 每次都是新的 VM，所以沒有 Gradle cache，e2e 的 ducker 映像檔也每次重新 build。
 
+## specula
+
+Specula（TLA+）找 Kafka 的 bug：https://github.com/chia7712/Specula/tree/kafka 。它本身就是 Claude Code 的技能，
+所以不經過 GitHub Actions，也不是 runner：在一台專用的 VM 上開著 `claude remote-control`，
+從 claude.ai/code 進對應 target 的 session 打字。Claude 在 VM 上執行，TLC 用的是 VM 的 CPU 和記憶體；
+瀏覽器關掉也會繼續跑，結果在對話裡和 VM 的 `~/specula-work/<target>/.specula-output/`。
+
+- 用的是登入帳號的訂閱額度（不是 API key），會受額度上限限制；只有登入的人能用。
+- 結果可能是還沒公開的漏洞。session 是私人的，但連線期間對話紀錄會存在 Anthropic 的伺服器上（在登入的帳號底下）。
+- 這台 VM 上有登入狀態，不要註冊成 runner，也不要拿來跑別人的 PR。
+- TLC 吃滿整台機器（目前用 d1.4xlarge：32 核、64GB），五個 target 的 session 可以都開著，但同時只讓一個在跑。
+- 一個 target 一個工作目錄（`.specula-output/` 一個目錄只放得下一個 target），所以一個 target 一個 session。
+  target 就是 Specula repo 裡 `guidance/<target>.md` 的檔名；要加新的，先用 `writing-modeling-guidance` 這個技能寫出 guidance 檔。
+
+### 設定
+
+`setup-vm.sh` 會裝工具、放 systemd unit、準備 target 的工作目錄；可以重跑，多個 target 就多給幾個名字：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/specula/setup-vm.sh | bash -s -- kafka-share-groups
+export PATH="$HOME/.local/bin:$PATH"
+claude auth login            # 用訂閱登入，每台 VM 一次；setup-token 產生的 token 和 ANTHROPIC_API_KEY 都不能用
+```
+
+每個 target 一次：
+
+```bash
+T=kafka-share-groups
+# 第一次會問要不要啟用、要不要信任這個目錄（回答 y）和 spawn mode（選 1，same-dir，phase 之間才接得上），看到 Connected 後按 Ctrl-C。
+# 這裡就要帶 --name：這次建立的 session 之後會被 systemd 那個接回去沿用，沒帶的話名字是自動產生的，分不出是哪個 target
+cd ~/specula-work/$T && claude remote-control --name specula-$T
+systemctl --user enable --now specula-rc@$T
+```
+
+之後 claude.ai/code 的 session 清單裡會有這個 target 的 session（電腦圖示）。名字不對的話，進去問 `pwd` 再在網頁上改名。
+
+### 使用
+
+進 target 的 session，例如：
+
+> 讀 guidance/kafka-share-groups.md，跑 /code-analysis，做完就停，不要接著跑下一個 phase。這台 VM 一次只跑一個 TLC。不要 commit、push 或建立 branch，也不要用 sudo。
+
+phase 的順序：code-analysis、spec-generation、harness-generation、validation-workflow、bug-confirmation、bug-classification。
+平常先跑 code-analysis，看完 `modeling-brief.md` 覺得值得做，再在同一個 session 說從 spec-generation 一路跑到 bug-classification。
+
+- TLC 一次要跑 30 分鐘以上，unit 已經把 shell 指令的時間上限調高；只設環境變數有時不會生效，
+  同樣的值也寫進 VM 的 `~/.claude/settings.json`：`{"env":{"BASH_DEFAULT_TIMEOUT_MS":"1800000","BASH_MAX_TIMEOUT_MS":"10800000"}}`
+- 預設每個指令都會先問過你才執行，長任務會停下來等。可以在網頁上切換權限模式，
+  或改起始的模式：`systemctl --user edit specula-rc@<target>`，加上 `[Service]` 和 `Environment=RC_ARGS=--permission-mode <模式>`。
+- 在 VM 上看狀態：`systemctl --user list-units 'specula-rc@*'`、`tmux -L specula-<target> attach`（Ctrl-b d 離開，不要按 Ctrl-C）。
+
 ## 狀態和結果在哪看
 
 - scale set 和正在跑的 runner：
