@@ -314,6 +314,18 @@ if [ "$NATIVE" = true ]; then
     export DOCKER_BUILD_ARGS
 fi
 
+# podman 沒有 TTY 時解析不了短名稱 (short-name resolution enforced but cannot prompt without a TTY)，
+# 這裡的輸出接到 tee，所以沒寫 registry 的 JDK 映像檔要補上 docker.io/library/。
+# ducker-ak 會讀環境變數 jdk_version，沒設才用自己的 default_jdk；規則跟 kafka-e2e workflow 一樣
+if [ -z "${jdk_version:-}" ]; then
+    jdk_version=$(sed -n 's/^default_jdk="\(.*\)"$/\1/p' "$DUCKER")
+fi
+if [ -n "$jdk_version" ]; then
+    [[ "$jdk_version" == */* ]] || jdk_version="docker.io/library/$jdk_version"
+    export jdk_version
+    echo "☕ JDK 映像檔: $jdk_version" | tee -a "$LOG_FILE"
+fi
+
 (
     cd "$WORK_DIR" && \
     KAFKA_NUM_CONTAINERS="$NUM_CONTAINERS" \
