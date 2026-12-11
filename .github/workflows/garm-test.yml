@@ -1,0 +1,30 @@
+# 測試 GARM 動態 runner：有 job 時在 OpenStack 開一台 VM，跑完刪掉。見 garm/README.md
+# 只印出機器的規格和環境，用來確認「排隊 → 開 VM → 跑完 → 刪 VM」整條路是通的。
+name: garm-test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    # scale set 的名字，不是 label
+    runs-on: kafka-junit
+    timeout-minutes: 15
+    steps:
+      - name: Machine
+        run: |
+          echo "host $(hostname), user $(id -un)"
+          echo "cpu $(nproc), mem $(free -g | awk '/^Mem:/{print $2}')G"
+          df -h / | tail -1
+          cat /etc/os-release | grep PRETTY_NAME
+          echo "locale: LANG=${LANG:-unset}"
+      - name: Tools
+        run: |
+          for t in git jq zip unzip python3 tar curl podman; do
+            command -v "$t" >/dev/null && echo "$t: yes" || echo "$t: no"
+          done
+          sudo -n true && echo "sudo: yes" || echo "sudo: no"
+      - uses: actions/checkout@v7
