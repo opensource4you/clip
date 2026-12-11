@@ -18,8 +18,11 @@ user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那
 ## 目前的設定
 
 - `garm`：`d1.medium`（2 核 / 4 GB），Fedora，在 `public` 網路上，只有公開 IP。
-- runner 用乾淨的 `Fedora-Cloud-Base-Generic-44`，沒有另外做映像檔；runner 程式由 GARM 在開機時下載，
+- runner 用乾淨的 `Ubuntu-26.04`（雲端提供的公開映像檔），沒有另外做映像檔；runner 程式由 GARM 在開機時下載，
   缺的工具由 workflow 自己裝。代價是從排隊到開始跑大約 4 分鐘。
+  - 不用 Fedora：根目錄是 btrfs，e2e 大量 fsync 時會把整台卡住，見 `.github/self-hosted-runner.md`。
+  - 雲端會不定期換新映像檔，舊的會被停用（例如 `Ubuntu-26.04-old`）。scale set 記的是映像檔 ID，
+    換了之後 runner 會開不起來，要用 `garm-cli scaleset update <scale set ID> --image <新的 ID>` 改過去。
 - `garm` 和 runner 都在 `default` 安全性群組。群組內互通，所以 runner 連得到 `garm` 的 9997；
   9997 沒有對外開放，也不能開。
 - runner 和 GARM 之間目前走 HTTP（還沒加 TLS）。

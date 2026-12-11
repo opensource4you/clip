@@ -53,9 +53,11 @@ jobs:
       FLAKY: ${{ inputs.flaky }}
       JDK: ${{ inputs.jdk }}
     steps:
-      # VM 是乾淨的 Fedora cloud image，缺這幾個工具
+      # VM 是乾淨的 Ubuntu cloud image，缺這幾個工具
       - name: Install tools
-        run: sudo dnf install -y -q git jq zip
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=300 update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip
 
       - uses: actions/checkout@v7
         with:

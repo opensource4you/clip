@@ -36,11 +36,13 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
 ## VM 上有什麼
 
-VM 是乾淨的 Fedora cloud image，沒有另外做映像檔，缺的東西由 workflow 自己裝：
+VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
-- 映像檔本來就有：python3、tar、curl、unzip、podman。
-- workflow 開頭用 `dnf` 裝：git、jq、zip。JDK 由 `actions/setup-java` 裝。
-- e2e 另外要讓 rootless podman 能在 runner 底下跑（`loginctl enable-linger` 和 `XDG_RUNTIME_DIR`），見 workflow 的 Prepare host。
+- 映像檔本來就有：python3、tar、curl、unzip。
+- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap。JDK 由 `actions/setup-java` 裝。
+- e2e 另外要讓 rootless podman 能在 runner 底下跑（subuid/subgid、`loginctl enable-linger` 和 `XDG_RUNTIME_DIR`），見 workflow 的 Prepare host。
+- 不用 Fedora cloud image：它的根目錄是 btrfs，Kafka 和 podman overlay 大量 fsync 時，
+  btrfs 的 metadata 保留和 transaction commit 會把整台機器卡住（大規模跑 e2e 時重現過）。
   - 4.2 以後（含 trunk）的 ducker-ak 會自動偵測 docker 或 podman，用 podman 就能跑。
     3.9 到 4.1 的 ducker-ak 只會呼叫 docker，workflow 用 `.github/scripts/kafka/docker-shim.sh` 轉給 podman。
   - build 用的 JDK：Gradle 9.1 以後用 25，更舊的分支（3.9 到 4.1）用 21。
