@@ -8,8 +8,10 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
 | workflow    | `runs-on`（scale set 的名字） | VM 規格 | 同時最多 | 說明 |
 |-------------|------------------------------|---------|----------|------|
-| kafka-junit | `kafka-junit` | `d1.4xlarge`，32 核 / 64 GB | 1 | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
-| kafka-e2e   | `kafka-e2e`   | `d1.6xlarge`，48 核 / 160 GB | 1 | ducktape 系統測試，用 rootless podman 起一堆容器 |
+| kafka-junit | `kafka-junit` | `d1.4xlarge`，32 核 / 64 GB | 2 | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
+| kafka-e2e   | `kafka-e2e`   | `d1.6xlarge`，48 核 / 160 GB | 2 | ducktape 系統測試，用 rootless podman 起一堆容器 |
+
+超過上限的 job 會排隊等。四台同時跑會超過記憶體配額一點，細節見 `garm/README.md`。
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
