@@ -1,5 +1,7 @@
 # Self-hosted runner（社群 VM）
 
+> **kafka-junit 已經改用 GARM 動態開 VM（見 `garm/README.md`），下面「一次性容器」的做法目前沒有機器在用，腳本先留著。**
+
 `kafka-junit` 和 `kafka-e2e` 都跑在社群 VM 上。runner 主動往外連 GitHub 拉 job，VM 不用開任何對外 port。
 
 同一組測試反覆跑很多次、看穩不穩定，用本機的 `kafka/test-kafka.sh`（`-p`、`-r`、`-t`），不經過 workflow。

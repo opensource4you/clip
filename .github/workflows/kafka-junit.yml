@@ -1,13 +1,12 @@
 # 完整跑一次 Kafka 的 JUnit 測試，失敗的測試會重跑（跟官方 CI 一樣用 Gradle 的 test-retry）。
 # 只跑在社群 VM 上：GitHub 的機器只有 4 核，整個 suite 要跑好幾個小時。
-# 整個 job 吃滿一台機器，靠 Gradle 的 maxParallelForks 平行，所以排在只有一個位置的 kafka-junit 機器上。
-# workflow 只管「跑什麼」：裝 JDK、抓 kafka、跑 ./gradlew。隔離和清理由 runner 負責
-# （社群 VM 上每個 job 都在一個用完就丟的 runner 容器裡跑）。
+# 整個 job 吃滿一台機器，靠 Gradle 自己平行。
+# 機器是動態的：有 job 時 GARM 在 OpenStack 開一台全新的 VM，跑完就刪掉，所以每個 job 的環境都是乾淨的。
+# 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。設定見 garm/README.md
 # 觸發：Actions -> kafka-junit -> Run workflow（只有對 clip 有 write 權限的人能按）。
-# Runner 設定見 .github/self-hosted-runner.md
 
 name: kafka-junit
-run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})${{ inputs.fork_divisor != '1' && format(' forks=workers/{0}', inputs.fork_divisor) || '' }}"
+run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})"
 
 on:
   workflow_dispatch:
@@ -38,16 +37,13 @@ on:
         type: boolean
         default: false
 
-      fork_divisor:
-        description: 每個模組最多用掉幾分之一的 worker（1 = 一個模組可以佔滿；2 = 最多一半，讓多個模組同時前進）
-        default: "1"
-
 permissions:
   contents: read
 
 jobs:
   junit:
-    runs-on: [self-hosted, linux, kafka-junit]
+    # GARM scale set 的名字，不是 label
+    runs-on: kafka-junit
     timeout-minutes: 600
     env:
       ACCOUNT: ${{ inputs.account }}
@@ -56,8 +52,11 @@ jobs:
       RETRIES: ${{ inputs.retries }}
       FLAKY: ${{ inputs.flaky }}
       JDK: ${{ inputs.jdk }}
-      FORK_DIVISOR: ${{ inputs.fork_divisor }}
     steps:
+      # VM 是乾淨的 Fedora cloud image，缺這幾個工具
+      - name: Install tools
+        run: sudo dnf install -y -q git jq zip
+
       - uses: actions/checkout@v7
         with:
           path: clip
@@ -67,7 +66,6 @@ jobs:
         run: |
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
-          [[ "$FORK_DIVISOR" =~ ^[1-9][0-9]?$ ]] || { echo "::error::bad fork_divisor"; exit 1; }
           case "$SUITE" in
             all)     tasks="test" ;;
             core)    tasks="core:test" ;;
@@ -105,22 +103,19 @@ jobs:
         continue-on-error: true
         run: |
           set -uo pipefail
-          # 每個測試 fork 最多 3G heap（core），加上 metaspace、thread stack 和 native memory，抓 5G，
-          # 再留 8G 給 Gradle daemon、編譯和系統。抓 3G（18 個 fork）和 4G（13 個 fork）時，
+          # 每個測試 JVM 最多 3G heap（core），加上 metaspace、thread stack 和 native memory，抓 5G，
+          # 再留 8G 給 Gradle daemon、編譯和系統。抓 3G（18 個）和 4G（13 個）時，
           # 62G 的機器跑 JDK 25 都會把 Gradle daemon 弄死
           mem_gb=$(free -g | awk '/^Mem:/{print $2}')
-          forks=$(( (mem_gb - 8) / 5 ))
-          (( forks > $(nproc) )) && forks=$(nproc)
-          # 上限 16：32 核 125G 的機器開 29 個 fork 沒有比 13 個快，對時間敏感的整合測試反而大量 timeout
-          (( forks > 16 )) && forks=16
-          (( forks < 1 )) && forks=1
-          # maxParallelForks 只限制「一個模組」的 test task。Kafka 開了 org.gradle.parallel，多個模組會同時跑，
-          # 全部加起來的上限是 Gradle 的 max-workers（預設等於核心數）。所以兩個都要設，
-          # 不然 32 核的機器不管 fork 設多少，最多都會有 32 個測試 JVM
-          workers=$forks
-          forks=$(( workers / FORK_DIVISOR ))
-          (( forks < 1 )) && forks=1
-          echo "cpu $(nproc), mem ${mem_gb}G -> max-workers=$workers, maxParallelForks=$forks"
+          workers=$(( (mem_gb - 8) / 5 ))
+          (( workers > $(nproc) )) && workers=$(nproc)
+          # 上限 16：32 核 125G 的機器開 29 個測試 JVM 沒有比 13 個快，對時間敏感的整合測試反而大量 timeout
+          (( workers > 16 )) && workers=16
+          (( workers < 1 )) && workers=1
+          # 同時跑的測試 JVM 總數由 Gradle 的 max-workers 決定（預設等於核心數）。
+          # Kafka 的 maxParallelForks 只限制「一個模組」，Kafka 又開了 org.gradle.parallel 讓多個模組同時跑，
+          # 所以只設 maxParallelForks 擋不住總數；另外再壓低它也只會變慢（試過 workers/2、workers/4），所以不設
+          echo "cpu $(nproc), mem ${mem_gb}G -> max-workers=$workers"
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
           EXTRA=""
           [[ "$FLAKY" == "true" ]] && EXTRA="-Pkafka.test.run.flaky=true"
@@ -129,7 +124,6 @@ jobs:
           read -ra extra <<< "$EXTRA"
           cd kafka
           ./gradlew --continue --max-workers="$workers" \
-            -PmaxParallelForks="$forks" \
             -PmaxTestRetries="$RETRIES" -PmaxTestRetryFailures=10 \
             -x spotbugsMain -x spotbugsTest \
             "${extra[@]}" "${tasks[@]}" 2>&1 | tee ../out/gradle.log
