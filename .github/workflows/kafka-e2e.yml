@@ -177,6 +177,13 @@ jobs:
             _DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
             DOCKER_BUILD_ARGS=$(bash ../clip/.github/scripts/kafka/native_build_args.sh .)
             export DOCKER_BUILD_ARGS
+            # ducker-ak 把 image build 的記憶體上限寫死 (5200m)，native-image 的 thread 數跟著 CPU 走，
+            # 48 核的 runner 在 Compiling methods 時 OOM (run 48971008382)。上游還不能用環境變數調，
+            # 先改這次 checkout 裡的值；上游改成可調之後這段的 regex 對不到，就會自動跳過
+            if grep -Eq '^docker_build_memory_limit="[0-9]+[mMgG]"$' tests/docker/ducker-ak; then
+              sed -Ei 's/^docker_build_memory_limit="[0-9]+[mMgG]"$/docker_build_memory_limit="16g"/' tests/docker/ducker-ak
+              echo "native: docker_build_memory_limit 改成 16g"
+            fi
           fi
           # keep a copy of the output so the summary can show it when no report was written
           # image 的內容只取決於 tests/docker 和 JDK，tag 用 tests/docker 的 tree hash 加上 JDK，
