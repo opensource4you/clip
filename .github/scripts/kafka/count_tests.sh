@@ -5,8 +5,10 @@
 #   路徑是 resolve_tests.sh 的輸出：目錄、檔案、檔案::Class、檔案::Class.method；不給就是整個 tests/kafkatest。
 #   stdout 印一個數字。
 #
-# 只數原始碼裡的 `def test_` 和 `@parametrize`，不啟動 ducktape，所以幾秒就好。
-# `@matrix` 展開的組合數不到，會低估；低估只是讓小機器跑久一點，不會失敗。
+# 只數原始碼裡的 `def test_`、`@parametrize` 和 `@matrix`，不啟動 ducktape，所以幾秒就好。
+# 每個 `@matrix` 只算一個，展開的組合數 (參數清單的乘積、metadata_quorum 的種類) 數不到，會低估；
+# 低估只是讓小機器跑久一點，不會失敗。不數 `@matrix` 的話，像 compatibility_test_new_broker_test.py
+# 只有一個 def test_ 和 26 行 @matrix，實際約 50 個測試，會被估成 1
 set -euo pipefail
 
 if [ "$#" -lt 1 ] || [ ! -d "$1/tests/kafkatest" ]; then
@@ -16,12 +18,13 @@ fi
 cd "$1"; shift
 [ "$#" -gt 0 ] || set -- tests/kafkatest
 
-# 一個檔案或目錄裡的測試數：每個 def test_ 算一個，多出來的 @parametrize 各再算一個
+# 一個檔案或目錄裡的測試數：每個 def test_ 算一個，每個 @parametrize 和 @matrix 各再算一個
 count_in() {
-    local defs params
+    local defs params matrices
     defs=$( { grep -rhE --include='*.py' '^[[:space:]]+def test_' "$1" || true; } | wc -l)
     params=$( { grep -rhE --include='*.py' '^[[:space:]]+@parametrize\(' "$1" || true; } | wc -l)
-    echo $(( defs + params ))
+    matrices=$( { grep -rhE --include='*.py' '^[[:space:]]+@matrix\(' "$1" || true; } | wc -l)
+    echo $(( defs + params + matrices ))
 }
 
 total=0

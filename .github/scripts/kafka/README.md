@@ -8,7 +8,7 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | `ducktape_log_digest.py` | 把 ducktape 的 results 濃縮成只剩 WARN / ERROR / FATAL 和 stack trace 的 log (重複的合併)，`kafka/test-kafka-e2e.sh` 用來產生要上傳檢查的 bundle |
 | `ducker_sizing.sh` | 依可用記憶體和 CPU 決定 ducker 容器數、ducktape `--max-parallel` 和容器的記憶體上限 (`DUCKER_RUN_MEMORY`)；kafka-e2e 和本機的 `kafka/test-kafka-e2e.sh` 共用 |
 | `native_build_args.sh` | native 模式 build ducker image 要帶的 build arg：把 Dockerfile 寫死 aarch64 的 `GRAALVM_URL` 換成這台機器的架構；kafka-e2e 和本機的 `kafka/test-kafka-e2e.sh` 共用 |
-| `count_tests.sh` | 估計這次會跑幾個 ducktape 測試（數 `def test_` 和 `@parametrize`，不啟動 ducktape）；kafka-e2e 的 plan job 用來決定開多大的 VM |
+| `count_tests.sh` | 估計這次會跑幾個 ducktape 測試（數 `def test_`、`@parametrize` 和 `@matrix`，不啟動 ducktape）；kafka-e2e 的 plan job 用來決定開多大的 VM |
 | `resolve_tests.sh` | 把測試名稱（檔名、Class、Class.method、method）解析成 ducktape 路徑；kafka-e2e 的 `tc_paths` 和本機 `kafka/test-kafka-e2e.sh` 的 `-t` 共用 |
 | `docker-shim.sh` | kafka-e2e 把它裝成 PATH 裡的 `docker`，讓只會呼叫 docker 的 ducker-ak（3.9 到 4.1）改用 podman |
 | `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
