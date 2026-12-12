@@ -31,6 +31,9 @@ user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那
 |---|---|---|
 | `kafka-junit` | `d1.4xlarge`（32 核 / 64 GB） | 2 |
 | `kafka-e2e` | `d1.6xlarge`（48 核 / 160 GB） | 2 |
+| `kafka-e2e-small` | `d1.2xlarge`（16 核 / 32 GB） | 3 |
+
+e2e 有兩種大小：`kafka-e2e` workflow 的 plan job 估這次的測試量，少量的用 `kafka-e2e-small`，其他用 `kafka-e2e`（見 workflow 的 `size` 輸入）。
 
 配額是 208 vCPU / 512 GB，卡住的是記憶體。`garm` 和專案裡其他固定的 VM 用掉 68 GB，剩 444 GB 給 runner：
 
@@ -39,8 +42,9 @@ user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那
 | 2 junit + 1 e2e | 288 GB | 夠 |
 | 1 junit + 2 e2e | 384 GB | 夠 |
 | 2 junit + 2 e2e | 448 GB | 差 4 GB |
+| 2 junit + 1 e2e + 3 e2e-small | 384 GB | 夠 |
 
-四台同時跑時第四台會開不起來，那個 job 繼續排隊，等前面有一台跑完才輪得到。
+大的開滿時最後一台會開不起來，那個 job 繼續排隊，等前面有一台跑完才輪得到。
 專案裡多了固定的 VM，或要再調高上限之前，先重算一次。
 
 ## 從頭安裝

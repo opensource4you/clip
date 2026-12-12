@@ -1,6 +1,7 @@
 # 取代原本 Jenkins 的 kafka_e2e pipeline：在社群 VM（GARM 動態開的 runner）上跑 Kafka ducktape 系統測試。
 # 觸發：Actions -> kafka-e2e -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # 每個 job 一台自己的 VM，等同原本的 throttle(kafka_one_per_node)。
+# VM 有兩種大小，plan 這個 job 依這次的測試量決定用哪一種（見 size 這個輸入）。
 # Runner 說明見 .github/self-hosted-runner.md
 
 name: kafka-e2e
@@ -34,14 +35,84 @@ on:
         type: choice
         options: ["1", "2", "3"]
         default: "3"
+      size:
+        description: VM 的大小。auto 依測試量決定（少量用 small，native 一律 large）；small = 16 核 / 32 GB，large = 48 核 / 160 GB
+        type: choice
+        options: [auto, small, large]
+        default: auto
 
 permissions:
   contents: read
 
 jobs:
+  # 決定這次用哪個 scale set。只讀 Kafka 的測試原始碼來估測試量，幾秒就好，
+  # 跑在 GitHub 的機器上，不佔社群的 VM
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    env:
+      ACCOUNT: ${{ inputs.account }}
+      REVISION: ${{ inputs.revision }}
+      TC_PATHS: ${{ inputs.tc_paths }}
+      KAFKA_MODE: ${{ inputs.kafka_mode }}
+      SIZE: ${{ inputs.size }}
+      # 估出來的測試數不超過這個就用 small。估的是 def test_ 的數量，@matrix 展開的不算，
+      # 實際的測試數大約是它的兩到五倍（tools 估 5，實際 12）
+      SMALL_MAX_TESTS: "15"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: clip
+          sparse-checkout: .github/scripts/kafka
+
+      - name: Pick runner
+        id: pick
+        run: |
+          [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
+          [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
+          [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=,\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
+          [[ "$SIZE" == auto || "$SIZE" == small || "$SIZE" == large ]] || { echo "::error::bad size"; exit 1; }
+
+          if [ "$SIZE" != auto ]; then
+            size=$SIZE; why="指定的"
+          elif [ "$KAFKA_MODE" = native ]; then
+            # native 的 image build 要 16 GB，small 的 32 GB 太緊
+            size=large; why="native 模式"
+          else
+            # 只需要 tests/kafkatest，不抓整個 repo
+            mkdir kafka && cd kafka
+            git init -q
+            git remote add origin "https://github.com/${ACCOUNT}/kafka"
+            git sparse-checkout set tests/kafkatest
+            git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "+${REVISION}:tmp"
+            git switch -q tmp
+            cd ..
+            read -ra tests <<< "${TC_PATHS//,/ }"
+            resolved=()
+            if [ "${#tests[@]}" -gt 0 ]; then
+              out=$(bash clip/.github/scripts/kafka/resolve_tests.sh kafka "${tests[@]}") \
+                || { echo "::error::cannot resolve tc_paths: $TC_PATHS"; exit 1; }
+              mapfile -t resolved <<< "$out"
+            fi
+            n=$(bash clip/.github/scripts/kafka/count_tests.sh kafka "${resolved[@]}")
+            if [ "$n" -le "$SMALL_MAX_TESTS" ]; then size=small; else size=large; fi
+            why="估計 $n 個測試（門檻 $SMALL_MAX_TESTS）"
+          fi
+
+          case "$size" in
+            small) runner=kafka-e2e-small ;;
+            large) runner=kafka-e2e ;;
+          esac
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "size: $size -> $runner，$why"
+          echo "VM: \`$runner\`（$size，$why）" >> "$GITHUB_STEP_SUMMARY"
+
   e2e:
+    needs: plan
     # GARM scale set 的名字，不是 label。每個 job 一台全新的 VM，跑完刪掉，見 garm/README.md
-    runs-on: kafka-e2e
+    runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 1440
     env:
       ACCOUNT: ${{ inputs.account }}
