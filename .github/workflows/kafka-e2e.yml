@@ -266,7 +266,9 @@ jobs:
           echo "IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
           # 記下這個 tag 最後一次被用的時間，Clean up 依此判斷哪些 image 很久沒用了
           mkdir -p "$HOME/.cache/kafka-e2e/ducker-images" && touch "$HOME/.cache/kafka-e2e/ducker-images/$image_tag"
-          image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh $RESOLVED_TC_PATHS 2>&1 | tee ../e2e.log
+          # run_tests.sh 不看參數，只讀環境變數 TC_PATHS；job 的 env 裡 TC_PATHS 是使用者填的原始值
+          # (例如只寫 TestUpgrade.xxx)，要換成解析後的路徑，不然 ducktape 會找不到測試 (run 48972963700)
+          TC_PATHS="$RESOLVED_TC_PATHS" image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh 2>&1 | tee ../e2e.log
 
       - name: Summary
         if: always()
