@@ -237,10 +237,11 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          # 容器數和 max-parallel 依可用記憶體和 CPU 計算，跟本機的 kafka/test-kafka-e2e.sh 共用同一支腳本
-          read -r n parallel < <(bash ../clip/.github/scripts/kafka/ducker_sizing.sh)
-          [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
+          # 容器數、max-parallel 和容器的記憶體上限依可用記憶體和 CPU 計算，跟本機的 kafka/test-kafka-e2e.sh 共用同一支腳本
+          read -r n parallel memory < <(bash ../clip/.github/scripts/kafka/ducker_sizing.sh)
+          [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ && "$memory" =~ ^[0-9]+[mMgG]$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
           export KAFKA_NUM_CONTAINERS=$n
+          export DUCKER_RUN_MEMORY=$memory
           export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE"
           if [ "$KAFKA_MODE" = native ]; then
             # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 就用 ducker-ak up -m native。

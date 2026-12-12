@@ -60,7 +60,7 @@ usage() {
     echo "                             名稱對應到多個測試時全部都跑"
     echo "  -r, --rounds <次數>        壓力測試：每個測試重複跑幾次 (ducktape --repeat，預設: 1)"
     echo "  -n, --containers <數量>    ducker 容器數 (KAFKA_NUM_CONTAINERS)"
-    echo "                             (預設: min((可用記憶體 - 4GB) / 1GB, CPU 核心數 x 2)，至少 14，見 ducker_sizing.sh)"
+    echo "                             (預設: min((可用記憶體 - 4GB) / 1GB, CPU 核心數 x 1.5)，至少 14，見 ducker_sizing.sh)"
     echo "  -j, --max-parallel <數量>  同時跑幾個測試 (ducktape --max-parallel，預設: 容器數 - 1 和 CPU 核心數取小的)"
     echo "      --native               broker 用 native binary 跑 (ducktape --globals kafka_mode=native)，"
     echo "                             GraalVM 依這台機器的架構選 (Dockerfile 預設寫死 aarch64)"
@@ -183,7 +183,7 @@ compute_parallelism() {
     local sizing
     # 算式同時印到終端機和 run.log，事後才查得到這次用了幾個容器
     sizing=$(bash "$SIZING_SH" "$NUM_CONTAINERS" "$MAX_PARALLEL" 2> >(tee -a "$LOG_FILE" >&2) 9>&-) || exit 1
-    read -r NUM_CONTAINERS MAX_PARALLEL <<< "$sizing"
+    read -r NUM_CONTAINERS MAX_PARALLEL DUCKER_MEMORY <<< "$sizing"
     DUCKTAPE_OPTIONS="--max-parallel $MAX_PARALLEL $DUCKTAPE_OPTIONS"
 }
 
@@ -329,6 +329,7 @@ fi
 (
     cd "$WORK_DIR" && \
     KAFKA_NUM_CONTAINERS="$NUM_CONTAINERS" \
+    DUCKER_RUN_MEMORY="$DUCKER_MEMORY" \
     image_name="$IMAGE_NAME" \
     _DUCKTAPE_OPTIONS="$DUCKTAPE_OPTIONS" \
     TC_PATHS="${TC[*]}" \
