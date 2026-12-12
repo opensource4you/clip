@@ -9,7 +9,7 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | workflow    | `runs-on`（scale set 的名字） | VM 規格 | 同時最多 | 說明 |
 |-------------|------------------------------|---------|----------|------|
 | kafka-junit | `kafka-junit` | `d1.4xlarge`，32 核 / 64 GB | 2 | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
-| kafka-e2e   | `kafka-e2e`   | `d1.6xlarge`，48 核 / 160 GB | 2 | ducktape 系統測試，用 rootless podman 起一堆容器 |
+| kafka-e2e   | `kafka-e2e`   | `d1.4xlarge`，32 核 / 64 GB | 2 | ducktape 系統測試，用 rootless podman 起一堆容器 |
 | kafka-e2e   | `kafka-e2e-small` | `d1.2xlarge`，16 核 / 32 GB | 3 | 同上，測試量少的時候用。workflow 自己選，也可以用 `size` 指定 |
 
 超過上限的 job 會排隊等。四台同時跑會超過記憶體配額一點，細節見 `garm/README.md`。

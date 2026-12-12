@@ -30,21 +30,20 @@ user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那
 | scale set | flavor | 最多幾台 |
 |---|---|---|
 | `kafka-junit` | `d1.4xlarge`（32 核 / 64 GB） | 2 |
-| `kafka-e2e` | `d1.6xlarge`（48 核 / 160 GB） | 2 |
+| `kafka-e2e` | `d1.4xlarge`（32 核 / 64 GB） | 2 |
 | `kafka-e2e-small` | `d1.2xlarge`（16 核 / 32 GB） | 3 |
 
 e2e 有兩種大小：`kafka-e2e` workflow 的 plan job 估這次的測試量，少量的用 `kafka-e2e-small`，其他用 `kafka-e2e`（見 workflow 的 `size` 輸入）。
 
-配額是 208 vCPU / 512 GB，卡住的是記憶體。`garm` 和專案裡其他固定的 VM 用掉 68 GB，剩 444 GB 給 runner：
+runner 的 flavor 都是每核 2 GB。e2e 卡的是 CPU：每核只能放 1.5 個 ducker 容器，再多 SASL_SSL 測試就會
+startup timeout (見 `.github/scripts/kafka/ducker_sizing.sh`)，每核實際用約 1.35 GB (容器 1.05 GB 加 ducker01 0.3 GB)，
+再多的記憶體用不到。以前 large 用 `d1.6xlarge`（48 核 / 160 GB），每台約有 100 GB 閒著，還讓記憶體配額只夠開一台。
 
-| 同時在跑 | 記憶體 | 夠嗎 |
-|---|---|---|
-| 2 junit + 1 e2e | 288 GB | 夠 |
-| 1 junit + 2 e2e | 384 GB | 夠 |
-| 2 junit + 2 e2e | 448 GB | 差 4 GB |
-| 2 junit + 1 e2e + 3 e2e-small | 384 GB | 夠 |
+配額是 208 vCPU / 512 GB。`garm` 和專案裡其他固定的 VM 用掉 68 GB，剩 444 GB 給 runner，
+全部開滿 (2 junit + 2 e2e + 3 e2e-small) 是 176 vCPU / 352 GB，記憶體夠，要看的是 vCPU：
+176 加上固定 VM 的 vCPU 不能超過 208。
 
-大的開滿時最後一台會開不起來，那個 job 繼續排隊，等前面有一台跑完才輪得到。
+開不起來的那台 job 會繼續排隊，等前面有一台跑完才輪得到。
 專案裡多了固定的 VM，或要再調高上限之前，先重算一次。
 
 ## 從頭安裝
@@ -89,7 +88,7 @@ garm-cli scaleset add --org <org 的 ID，garm-cli org list> \
 workflow 用 `runs-on: kafka-junit`（scale set 的名字）。換規格或上限：
 
 ```bash
-garm-cli scaleset update <scale set ID> --flavor d1.6xlarge
+garm-cli scaleset update <scale set ID> --flavor d1.4xlarge
 garm-cli scaleset update <scale set ID> --max-runners 2
 ```
 

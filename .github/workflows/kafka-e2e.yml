@@ -36,7 +36,7 @@ on:
         options: ["1", "2", "3"]
         default: "3"
       size:
-        description: VM 的大小。auto 依測試量決定（少量用 small）；small = 16 核 / 32 GB，large = 48 核 / 160 GB
+        description: VM 的大小。auto 依測試量決定（少量用 small）；small = 16 核 / 32 GB，large = 32 核 / 64 GB
         type: choice
         options: [auto, small, large]
         default: auto
