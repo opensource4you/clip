@@ -12,6 +12,6 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | `resolve_tests.sh` | 把測試名稱（檔名、Class、Class.method、method）解析成 ducktape 路徑；kafka-e2e 的 `tc_paths` 和本機 `kafka/test-kafka-e2e.sh` 的 `-t` 共用 |
 | `docker-shim.sh` | kafka-e2e 把它裝成 PATH 裡的 `docker`，讓只會呼叫 docker 的 ducker-ak（3.9 到 4.1）改用 podman |
 | `junit_failures.py` | 讀 JUnit XML，列出失敗 / flaky 的測試，`--summary` 給 `GITHUB_STEP_SUMMARY` |
-| `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY` |
+| `ducktape_summary.py` | 讀 ducktape `report.json`，產 `GITHUB_STEP_SUMMARY`：統計、失敗 / flaky 的測試，和 `@cluster(num_nodes)` 要得比實際用得多的測試 (KAFKA-21758) |
 | `junit_durations.py` | 讀 JUnit XML，輸出各 class 和 method 的耗時（CSV），`publish-results` 用 |
 | `ducktape_durations.py` | 讀 ducktape `report.json`，輸出每個測試的狀態和耗時（CSV），`publish-results` 用 |
