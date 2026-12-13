@@ -241,7 +241,10 @@ jobs:
           [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ && "$memory" =~ ^[0-9]+[mMgG]$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
           export KAFKA_NUM_CONTAINERS=$n
           export DUCKER_RUN_MEMORY=$memory
-          export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE"
+          # --compress: 每個節點先把要收的 log 壓成 .tgz 再拷回 results (跟本機的 kafka/test-kafka-e2e.sh 一樣)。
+          # 整套跑下來沒壓的 results 會超過 runner 的 200 GB 根碟 (run 48988701798、49056886017)；
+          # 以前 Fedora 的 btrfs 有透明壓縮才放得下，Ubuntu 的 ext4 沒有
+          export _DUCKTAPE_OPTIONS="--max-parallel $parallel --deflake $DEFLAKE --compress"
           if [ "$KAFKA_MODE" = native ]; then
             # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 就用 ducker-ak up -m native。
             # Dockerfile 的 GraalVM 預設寫死 aarch64，依 runner 的架構換掉
@@ -293,7 +296,8 @@ jobs:
         if: always()
         working-directory: kafka
         run: |
-          [ -d results ] && zip -qr results.zip results || true
+          # log 都已經是 .tgz，zip 只存不再壓，不然光這步就要一個多小時 (run 48732354348)
+          [ -d results ] && zip -qr -n .tgz results.zip results || true
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -305,6 +309,8 @@ jobs:
             e2e.log
           if-no-files-found: ignore
           retention-days: 14
+          # 大部分是已經壓過的 results.zip，再壓一次只是浪費時間
+          compression-level: 0
 
       - name: Down containers
         if: always()
