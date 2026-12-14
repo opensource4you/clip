@@ -10,28 +10,37 @@ run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths 
 on:
   workflow_dispatch:
     inputs:
+      # 表單上的說明保持一行，細節寫在這裡的註解
       account:
-        description: GitHub 帳號或組織（例如 apache 或你的帳號）
+        description: GitHub 帳號或組織
         default: apache
       revision:
         description: 分支、tag 或 commit SHA
         default: trunk
+      # 多個用空白或逗號分開，留空跑全部。可以填 ducktape 路徑，也可以只填檔名
+      # （connect_distributed_test，.py 可省略）、Class、Class.method 或 method
       tc_paths:
-        description: 要跑的測試，多個用空白或逗號分開（留空跑全部）。可以填 ducktape 路徑，也可以只填檔名（connect_distributed_test，.py 可省略）、Class、Class.method 或 method
+        description: 要跑的測試，填檔名、Class 或 method 都可以，留空跑全部
         default: tests/kafkatest/tests/tools
         required: false
+      # auto 照分支 ducker-ak 的 default_jdk（3.9 是 JDK 8），其他是 eclipse-temurin 映像檔 tag
       jdk:
-        description: ducker 容器的 JDK。auto 照分支 ducker-ak 的 default_jdk（3.9 是 JDK 8），其他是 eclipse-temurin 映像檔 tag
+        description: 容器的 JDK，auto 照分支預設
         type: choice
         options: [auto, 17-jdk-jammy, 21-jdk-jammy, 25-jdk-jammy]
         default: auto
+      # native 用 GraalVM 編出來的 native binary，改到 tests/docker/Dockerfile 的 native stage
+      # 或 docker/native/ 時才需要，image 要多花好幾分鐘編
       kafka_mode:
-        description: broker 的執行方式。native 用 GraalVM 編出來的 native binary（改到 tests/docker/Dockerfile 的 native stage 或 docker/native/ 時才需要，image 要多花好幾分鐘編）
+        description: broker 執行方式，native 只有改到 native 時需要
         type: choice
         options: [jvm, native]
         default: jvm
+      # deflake=N：失敗的測試最多總共跑 N 次（ducktape --deflake），重跑才過的標成 FLAKY，不算失敗；1 = 不重跑。
+      # repeat=N：壓力測試，每個測試重複跑 N 次（ducktape --repeat --exit-first），第一個失敗就停，
+      # 不 deflake（重跑會把不穩定蓋掉），tc_paths 不能留空
       mode:
-        description: 跑法。deflake=N：失敗的測試最多總共跑 N 次（ducktape --deflake），重跑才過的標成 FLAKY，不算失敗；1 = 不重跑。repeat=N：壓力測試，每個測試重複跑 N 次（ducktape --repeat --exit-first），第一個失敗就停，不 deflake，tc_paths 不能留空
+        description: deflake=N 失敗最多跑 N 次；repeat=N 每個測試跑 N 次（要填 tc_paths）
         type: choice
         options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
         default: "deflake=3"
