@@ -1,11 +1,11 @@
 # 取代原本 Jenkins 的 kafka_e2e pipeline：在社群 VM（GARM 動態開的 runner）上跑 Kafka ducktape 系統測試。
 # 觸發：Actions -> kafka-e2e -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # 每個 job 一台自己的 VM，等同原本的 throttle(kafka_one_per_node)。
-# VM 有兩種大小，plan 這個 job 依這次的測試量決定用哪一種（見 size 這個輸入）。
+# VM 有兩種大小，plan 這個 job 依這次的測試量決定用哪一種。
 # Runner 說明見 .github/self-hosted-runner.md
 
 name: kafka-e2e
-run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.repeat != '1' && format(' repeat={0}', inputs.repeat) || (inputs.deflake != '3' && format(' deflake={0}', inputs.deflake) || '') }}"
+run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.mode != 'deflake=3' && format(' {0}', inputs.mode) || '' }}"
 
 on:
   workflow_dispatch:
@@ -30,21 +30,11 @@ on:
         type: choice
         options: [jvm, native]
         default: jvm
-      deflake:
-        description: 失敗的測試最多總共跑幾次（ducktape --deflake）。重跑才過的標成 FLAKY，不算失敗；1 = 不重跑
+      mode:
+        description: 跑法。deflake=N：失敗的測試最多總共跑 N 次（ducktape --deflake），重跑才過的標成 FLAKY，不算失敗；1 = 不重跑。repeat=N：壓力測試，每個測試重複跑 N 次（ducktape --repeat --exit-first），第一個失敗就停，不 deflake，tc_paths 不能留空
         type: choice
-        options: ["1", "2", "3"]
-        default: "3"
-      repeat:
-        description: 壓力測試：每個測試重複跑幾次（ducktape --repeat --exit-first，第一個失敗就停）。大於 1 時不 deflake（重跑會把不穩定蓋掉），tc_paths 也不能留空；1 = 一般跑法
-        type: choice
-        options: ["1", "3", "5", "10"]
-        default: "1"
-      size:
-        description: VM 的大小。auto 依測試量決定（少量用 small）；small = 16 核 / 32 GB，large = 32 核 / 64 GB
-        type: choice
-        options: [auto, small, large]
-        default: auto
+        options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
+        default: "deflake=3"
 
 permissions:
   contents: read
@@ -62,8 +52,7 @@ jobs:
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
       KAFKA_MODE: ${{ inputs.kafka_mode }}
-      SIZE: ${{ inputs.size }}
-      REPEAT: ${{ inputs.repeat }}
+      MODE: ${{ inputs.mode }}
       # 估出來的測試數不超過這個就用 small。每個 @matrix / @parametrize 只算一個，@matrix 展開的組合數不算，
       # 所以還是會低估
       SMALL_MAX_TESTS: "15"
@@ -79,39 +68,36 @@ jobs:
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=,\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
-          [[ "$SIZE" == auto || "$SIZE" == small || "$SIZE" == large ]] || { echo "::error::bad size"; exit 1; }
-          [[ "$REPEAT" =~ ^[1-9][0-9]?$ ]] || { echo "::error::bad repeat"; exit 1; }
+          [[ "$MODE" =~ ^(deflake|repeat)=[1-9][0-9]?$ ]] || { echo "::error::bad mode"; exit 1; }
+          REPEAT=1
+          [[ "$MODE" == repeat=* ]] && REPEAT=${MODE#repeat=}
           # 整套 e2e 重複跑會把 VM 佔好幾天，壓力測試一定要指定測試
           if [ "$REPEAT" -gt 1 ] && [ -z "${TC_PATHS//[ ,]/}" ]; then
             echo "::error::repeat > 1 needs tc_paths"; exit 1
           fi
 
-          if [ "$SIZE" != auto ]; then
-            size=$SIZE; why="指定的"
-          else
-            # native 也照測試量決定：native-image 的 thread 數跟著 CPU 走，16 核的 small 用量更低，
-            # 而且 image 是在測試容器起來之前 build 的 (48 核上 Compiling methods 最高約 3.6 GB，run 48976262377)
-            # 只需要 tests/kafkatest，不抓整個 repo
-            mkdir kafka && cd kafka
-            git init -q
-            git remote add origin "https://github.com/${ACCOUNT}/kafka"
-            git sparse-checkout set tests/kafkatest
-            git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "+${REVISION}:tmp"
-            git switch -q tmp
-            cd ..
-            read -ra tests <<< "${TC_PATHS//,/ }"
-            resolved=()
-            if [ "${#tests[@]}" -gt 0 ]; then
-              out=$(bash clip/.github/scripts/kafka/resolve_tests.sh kafka "${tests[@]}") \
-                || { echo "::error::cannot resolve tc_paths: $TC_PATHS"; exit 1; }
-              mapfile -t resolved <<< "$out"
-            fi
-            n=$(bash clip/.github/scripts/kafka/count_tests.sh kafka "${resolved[@]}")
-            # --repeat 會把每個測試跑 REPEAT 次
-            n=$(( n * REPEAT ))
-            if [ "$n" -le "$SMALL_MAX_TESTS" ]; then size=small; else size=large; fi
-            why="估計 $n 個測試（門檻 $SMALL_MAX_TESTS）"
+          # native 也照測試量決定：native-image 的 thread 數跟著 CPU 走，16 核的 small 用量更低，
+          # 而且 image 是在測試容器起來之前 build 的 (48 核上 Compiling methods 最高約 3.6 GB，run 48976262377)
+          # 只需要 tests/kafkatest，不抓整個 repo
+          mkdir kafka && cd kafka
+          git init -q
+          git remote add origin "https://github.com/${ACCOUNT}/kafka"
+          git sparse-checkout set tests/kafkatest
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "+${REVISION}:tmp"
+          git switch -q tmp
+          cd ..
+          read -ra tests <<< "${TC_PATHS//,/ }"
+          resolved=()
+          if [ "${#tests[@]}" -gt 0 ]; then
+            out=$(bash clip/.github/scripts/kafka/resolve_tests.sh kafka "${tests[@]}") \
+              || { echo "::error::cannot resolve tc_paths: $TC_PATHS"; exit 1; }
+            mapfile -t resolved <<< "$out"
           fi
+          n=$(bash clip/.github/scripts/kafka/count_tests.sh kafka "${resolved[@]}")
+          # --repeat 會把每個測試跑 REPEAT 次
+          n=$(( n * REPEAT ))
+          if [ "$n" -le "$SMALL_MAX_TESTS" ]; then size=small; else size=large; fi
+          why="估計 $n 個測試（門檻 $SMALL_MAX_TESTS）"
 
           case "$size" in
             small) runner=kafka-e2e-small ;;
@@ -130,8 +116,7 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       REVISION: ${{ inputs.revision }}
       TC_PATHS: ${{ inputs.tc_paths }}
-      DEFLAKE: ${{ inputs.deflake }}
-      REPEAT: ${{ inputs.repeat }}
+      MODE: ${{ inputs.mode }}
       KAFKA_MODE: ${{ inputs.kafka_mode }}
     steps:
       # VM 是乾淨的 Ubuntu cloud image：補上缺的工具和 podman。
@@ -177,8 +162,12 @@ jobs:
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=,\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
-          [[ "$DEFLAKE" =~ ^[1-9]$ ]] || { echo "::error::bad deflake"; exit 1; }
-          [[ "$REPEAT" =~ ^[1-9][0-9]?$ ]] || { echo "::error::bad repeat"; exit 1; }
+          [[ "$MODE" =~ ^(deflake|repeat)=[1-9][0-9]?$ ]] || { echo "::error::bad mode"; exit 1; }
+          # repeat 時不 deflake (DEFLAKE 不用)，deflake 時 REPEAT=1
+          case "$MODE" in
+            deflake=*) echo "DEFLAKE=${MODE#deflake=}" >> "$GITHUB_ENV"; echo "REPEAT=1" >> "$GITHUB_ENV" ;;
+            repeat=*) echo "REPEAT=${MODE#repeat=}" >> "$GITHUB_ENV" ;;
+          esac
           [[ "$KAFKA_MODE" == jvm || "$KAFKA_MODE" == native ]] || { echo "::error::bad kafka_mode"; exit 1; }
           echo "runner: $RUNNER_NAME"
 
@@ -309,7 +298,7 @@ jobs:
             if [ -n "$RESOLVED_TC_PATHS" ] && [ "$RESOLVED_TC_PATHS" != "$TC_PATHS" ]; then
               echo "- resolved: \`${RESOLVED_TC_PATHS}\`"
             fi
-            if [ "$REPEAT" -gt 1 ]; then
+            if [ "${REPEAT:-1}" -gt 1 ]; then
               echo "- jdk: \`${jdk_version}\`、kafka_mode: \`${KAFKA_MODE}\`、repeat: ${REPEAT}（不 deflake，第一個失敗就停）"
             else
               echo "- jdk: \`${jdk_version}\`、kafka_mode: \`${KAFKA_MODE}\`、deflake: ${DEFLAKE}"

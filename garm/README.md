@@ -33,7 +33,7 @@ user data 裡只有一張短效（約 25 分鐘）的開機憑證，只能讓那
 | `kafka-e2e` | `d1.4xlarge`（32 核 / 64 GB） | 2 |
 | `kafka-e2e-small` | `d1.2xlarge`（16 核 / 32 GB） | 3 |
 
-e2e 有兩種大小：`kafka-e2e` workflow 的 plan job 估這次的測試量，少量的用 `kafka-e2e-small`，其他用 `kafka-e2e`（見 workflow 的 `size` 輸入）。
+e2e 有兩種大小：`kafka-e2e` workflow 的 plan job 估這次的測試量，少量的用 `kafka-e2e-small`，其他用 `kafka-e2e`。
 
 runner 的 flavor 都是每核 2 GB。e2e 卡的是 CPU：每核只能放 1.5 個 ducker 容器，再多 SASL_SSL 測試就會
 startup timeout (見 `.github/scripts/kafka/ducker_sizing.sh`)，每核實際用約 1.35 GB (容器 1.05 GB 加 ducker01 0.3 GB)，
