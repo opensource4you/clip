@@ -38,9 +38,9 @@ on:
         default: jvm
       # deflake=N：失敗的測試最多總共跑 N 次（ducktape --deflake），重跑才過的標成 FLAKY，不算失敗；1 = 不重跑。
       # repeat=N：壓力測試，每個測試重複跑 N 次（ducktape --repeat --exit-first），第一個失敗就停，
-      # 不 deflake（重跑會把不穩定蓋掉），tc_paths 不能留空
+      # 不 deflake（重跑會把不穩定蓋掉）。repeat 的 job 上限是 6 小時，deflake 是 24 小時
       mode:
-        description: deflake=N 失敗最多跑 N 次；repeat=N 每個測試跑 N 次（要填 tc_paths）
+        description: deflake=N 失敗最多跑 N 次；repeat=N 每個測試跑 N 次（上限 6 小時）
         type: choice
         options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
         default: "deflake=3"
@@ -80,10 +80,6 @@ jobs:
           [[ "$MODE" =~ ^(deflake|repeat)=[1-9][0-9]?$ ]] || { echo "::error::bad mode"; exit 1; }
           REPEAT=1
           [[ "$MODE" == repeat=* ]] && REPEAT=${MODE#repeat=}
-          # 整套 e2e 重複跑會把 VM 佔好幾天，壓力測試一定要指定測試
-          if [ "$REPEAT" -gt 1 ] && [ -z "${TC_PATHS//[ ,]/}" ]; then
-            echo "::error::repeat > 1 needs tc_paths"; exit 1
-          fi
 
           # native 也照測試量決定：native-image 的 thread 數跟著 CPU 走，16 核的 small 用量更低，
           # 而且 image 是在測試容器起來之前 build 的 (48 核上 Compiling methods 最高約 3.6 GB，run 48976262377)
@@ -120,7 +116,8 @@ jobs:
     needs: plan
     # GARM scale set 的名字，不是 label。每個 job 一台全新的 VM，跑完刪掉，見 garm/README.md
     runs-on: ${{ needs.plan.outputs.runner }}
-    timeout-minutes: 1440
+    # 壓力測試 (repeat) 最多 6 小時，不小心整套重複跑也不會把 VM 佔好幾天；一般跑法照舊 24 小時
+    timeout-minutes: ${{ startsWith(inputs.mode, 'repeat=') && 360 || 1440 }}
     env:
       ACCOUNT: ${{ inputs.account }}
       REVISION: ${{ inputs.revision }}
