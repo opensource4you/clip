@@ -240,31 +240,22 @@ jobs:
         # native 模式順便把 tarball 包好，不然 ducker-ak up 找不到時會自己跑 clean releaseTarGz，把這裡 build 的清掉
         run: ./gradlew clean build -x test $([ "$KAFKA_MODE" = native ] && echo releaseTarGz) --build-cache
 
-      - name: Run tests
-        id: tests
+      # 建 ducker image、啟動容器。run_tests.sh 看到已經有容器在跑就不會自己 up，所以這裡先 up，
+      # 參數跟 run_tests.sh 自己 up 時一樣 (-n KAFKA_NUM_CONTAINERS -m KAFKA_MODE，3.9 到 trunk 都是)。
+      # 拆成自己的 step，console 才看得出是卡在建 image 還是在跑測試。
+      # console 上每個 Dockerfile STEP 收成一個 group；完整輸出寫進 e2e.log，Run tests 的輸出接在後面
+      - name: Build image and start containers
+        id: up
         working-directory: kafka
-        continue-on-error: true
         run: |
-          set -o pipefail
           # 容器數、max-parallel 和容器的記憶體上限依可用記憶體和 CPU 計算，跟本機的 kafka/test-kafka-e2e.sh 共用同一支腳本
           read -r n parallel memory < <(bash ../clip/.github/scripts/kafka/ducker_sizing.sh)
           [[ "$n" =~ ^[0-9]+$ && "$parallel" =~ ^[0-9]+$ && "$memory" =~ ^[0-9]+[mMgG]$ ]] || { echo "::error::ducker_sizing.sh failed"; exit 1; }
           export KAFKA_NUM_CONTAINERS=$n
           export DUCKER_RUN_MEMORY=$memory
-          # --compress: 每個節點先把要收的 log 壓成 .tgz 再拷回 results (跟本機的 kafka/test-kafka-e2e.sh 一樣)。
-          # 整套跑下來沒壓的 results 會超過 runner 的 200 GB 根碟 (run 48988701798、49056886017)；
-          # 以前 Fedora 的 btrfs 有透明壓縮才放得下，Ubuntu 的 ext4 沒有
-          export _DUCKTAPE_OPTIONS="--max-parallel $parallel --compress"
-          if [ "$REPEAT" -gt 1 ]; then
-            # 壓力測試就是要抓不穩定的測試，deflake 會把它蓋掉 (跟本機 kafka/test-kafka-e2e.sh 的 -r 一樣)
-            _DUCKTAPE_OPTIONS+=" --repeat $REPEAT --exit-first"
-          else
-            _DUCKTAPE_OPTIONS+=" --deflake $DEFLAKE"
-          fi
+          echo "DUCKER_PARALLEL=$parallel" >> "$GITHUB_ENV"
           if [ "$KAFKA_MODE" = native ]; then
-            # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 就用 ducker-ak up -m native。
             # Dockerfile 的 GraalVM 預設寫死 aarch64，依 runner 的架構換掉
-            _DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
             DOCKER_BUILD_ARGS=$(bash ../clip/.github/scripts/kafka/native_build_args.sh .)
             export DOCKER_BUILD_ARGS
             # image build 的記憶體上限預設 5200m，native-image 的 thread 數跟著 CPU 走，
@@ -278,7 +269,6 @@ jobs:
               echo "native: docker_build_memory_limit 改成 16g"
             fi
           fi
-          # keep a copy of the output so the summary can show it when no report was written
           # image 的內容只取決於 tests/docker 和 JDK，tag 用 tests/docker 的 tree hash 加上 JDK，
           # 不同 commit 只要 tests/docker 沒變就共用同一個 image，build 時整個吃快取
           # (shallow clone 裡 git log -- tests/docker 不準，tree hash 不受影響)
@@ -288,9 +278,48 @@ jobs:
           echo "IMAGE_TAG=$image_tag" >> "$GITHUB_ENV"
           # 記下這個 tag 最後一次被用的時間，Clean up 依此判斷哪些 image 很久沒用了
           mkdir -p "$HOME/.cache/kafka-e2e/ducker-images" && touch "$HOME/.cache/kafka-e2e/ducker-images/$image_tag"
+          # e2e_progress.py 只整理 console；tee -p 讓它就算出錯，完整輸出也照樣寫進 e2e.log，exit code 看 ducker-ak
+          set +e
+          image_name="ducker-ak:$image_tag" ./tests/docker/ducker-ak up -n "$n" -m "$KAFKA_MODE" 2>&1 \
+            | tee -p ../e2e.log | python3 -u ../clip/.github/scripts/kafka/e2e_progress.py build
+          status=("${PIPESTATUS[@]}")
+          set -e
+          if [ "${status[0]}" -ne 0 ]; then
+            echo "::error::ducker-ak up 失敗 (exit ${status[0]})，下面是最後 60 行，完整的在 artifact 的 e2e.log"
+            tail -n 60 ../e2e.log
+            exit "${status[0]}"
+          fi
+
+      # console 只印每個測試的結果和進度 ([37/412] PASS <test> (2m10s))，失敗的測試附上錯誤和收合的 traceback，
+      # 很久沒有測試結束時每 10 分鐘印一行還在跑的測試。完整輸出接在 e2e.log 後面，跟以前一樣上傳成 artifact
+      - name: Run tests
+        id: tests
+        working-directory: kafka
+        continue-on-error: true
+        run: |
+          # --compress: 每個節點先把要收的 log 壓成 .tgz 再拷回 results (跟本機的 kafka/test-kafka-e2e.sh 一樣)。
+          # 整套跑下來沒壓的 results 會超過 runner 的 200 GB 根碟 (run 48988701798、49056886017)；
+          # 以前 Fedora 的 btrfs 有透明壓縮才放得下，Ubuntu 的 ext4 沒有
+          export _DUCKTAPE_OPTIONS="--max-parallel $DUCKER_PARALLEL --compress"
+          if [ "$REPEAT" -gt 1 ]; then
+            # 壓力測試就是要抓不穩定的測試，deflake 會把它蓋掉 (跟本機 kafka/test-kafka-e2e.sh 的 -r 一樣)
+            _DUCKTAPE_OPTIONS+=" --repeat $REPEAT --exit-first"
+          else
+            _DUCKTAPE_OPTIONS+=" --deflake $DEFLAKE"
+          fi
+          if [ "$KAFKA_MODE" = native ]; then
+            # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 決定模式 (容器在上一步已經用 -m native 起來了)
+            _DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
+          fi
           # run_tests.sh 不看參數，只讀環境變數 TC_PATHS；job 的 env 裡 TC_PATHS 是使用者填的原始值
           # (例如只寫 TestUpgrade.xxx)，要換成解析後的路徑，不然 ducktape 會找不到測試 (run 48972963700)
-          TC_PATHS="$RESOLVED_TC_PATHS" image_name="ducker-ak:$image_tag" ./tests/docker/run_tests.sh 2>&1 | tee ../e2e.log
+          set +e
+          TC_PATHS="$RESOLVED_TC_PATHS" image_name="ducker-ak:$IMAGE_TAG" ./tests/docker/run_tests.sh 2>&1 \
+            | tee -a -p ../e2e.log | python3 -u ../clip/.github/scripts/kafka/e2e_progress.py test --parallel "$DUCKER_PARALLEL"
+          status=("${PIPESTATUS[@]}")
+          set -e
+          [ "${status[2]}" -eq 0 ] || echo "::warning::e2e_progress.py 結束碼 ${status[2]}，console 可能不完整，完整輸出在 artifact 的 e2e.log"
+          exit "${status[0]}"
 
       - name: Summary
         if: always()
@@ -309,7 +338,13 @@ jobs:
             else
               echo "- jdk: \`${jdk_version}\`、kafka_mode: \`${KAFKA_MODE}\`、deflake: ${DEFLAKE}"
             fi
-            echo "- result: **${{ steps.tests.outcome }}**"
+            # 建 image 或啟動容器失敗時 Run tests 不會跑 (outcome 是 skipped)
+            case "${{ steps.up.outcome }}" in
+              failure) result="failure（建 image 或啟動容器失敗，測試沒有跑）" ;;
+              cancelled) result="cancelled（建 image 或啟動容器時取消）" ;;
+              *) result="${{ steps.tests.outcome }}" ;;
+            esac
+            echo "- result: **${result}**"
             echo
             # 統計和失敗/flaky 的測試；完整報告在 artifact
             python3 ../clip/.github/scripts/kafka/ducktape_summary.py results ../e2e.log

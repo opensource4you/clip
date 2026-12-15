@@ -4,7 +4,7 @@
 用法: ducktape_summary.py <kafka/results 目錄> [log 檔]
 
 讀每個 session 的 report.json，列出統計和失敗/flaky 的測試（含錯誤訊息第一行），
-以及 @cluster(num_nodes=...) 要得比實際用得多的測試（KAFKA-21758）。
+最慢的 10 個測試，以及 @cluster(num_nodes=...) 要得比實際用得多的測試（KAFKA-21758）。
 找不到任何 report 時（例如 ducker-ak 起不來），改貼 log 的最後幾十行，方便看是哪裡壞了。
 
 節點要太多的判斷：ducktape 在每個結果記了 nodes_allocated (@cluster 要的) 和 nodes_used
@@ -71,6 +71,23 @@ def print_over_allocated(results):
     print("\n</details>\n")
 
 
+def fmt_seconds(seconds):
+    m, s = divmod(int(seconds), 60)
+    return f"{m}m{s:02d}s" if m else f"{s}s"
+
+
+def print_slowest(results, n=10):
+    timed = [r for r in results if isinstance(r.get("run_time_seconds"), (int, float))]
+    if not timed:
+        return
+    slow = sorted(timed, key=lambda r: -r["run_time_seconds"])[:n]
+    print(f"<details><summary>最慢的 {len(slow)} 個測試</summary>\n")
+    print("| 耗時 | 狀態 | test |\n|---|---|---|")
+    for r in slow:
+        print(f"| {fmt_seconds(r['run_time_seconds'])} | {str(r.get('test_status', '')).upper()} | `{r.get('test_id', '')}` |")
+    print("\n</details>\n")
+
+
 def main(argv):
     results_dir = argv[1] if len(argv) > 1 else "results"
     log = pathlib.Path(argv[2]) if len(argv) > 2 else None
@@ -96,6 +113,7 @@ def main(argv):
                 err = first_line(r.get("summary")).replace("|", "\\|")
                 print(f"| {status(r).upper()} | `{r.get('test_id', '')}` | {err} |")
             print()
+        print_slowest(results)
         print_over_allocated(results)
 
 
