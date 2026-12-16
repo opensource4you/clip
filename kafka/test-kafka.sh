@@ -66,6 +66,7 @@ usage() {
     echo "                         (預設: 單一容器用系統一半；多個容器時為系統的 3/4 / 容器數)"
     echo "  -t, --test <測試>      要跑的測試：Class、Class.method 或只填 method，可重複指定，"
     echo "                         也可以用逗號或空白分開多個。名稱對應到多個檔案時全部都跑。"
+    echo "                         abstract class 不會被執行，會自動略過。"
     echo "                         有 @Flaky 的會自動加上 -Pkafka.test.run.flaky=true"
     echo "  -p, --parallel <數量>  同時執行的容器數 (預設: 1)"
     echo "  -r, --rounds <次數>    每個容器重複執行的輪數 (預設: 1)"
@@ -166,6 +167,30 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
     mapfile -t TEST_FILES < <(cd "$PROJECT_DIR" && find . \( -name build -o -name .git -o -name .gradle -o -name results \) -prune \
         -o -type f -path '*/src/test/*' \( -name '*.java' -o -name '*.scala' \) -print | sed 's|^\./||' | sort)
 
+    # 從檔案裡挑出 class 不是 abstract、interface 或 trait 的，第一個參數是 class 名稱，
+    # 空字串表示用檔名當 class。Gradle 的 --tests 比對的是實際執行的 class，abstract 的父類別
+    # 本身不會被執行 (繼承來的測試算在子類別名下)，留著的話那個 module 會因為「No tests found」而失敗
+    concrete_files() {
+        local cls="$1" f c
+        shift
+        for f in "$@"; do
+            c="$cls"
+            [ -n "$c" ] || { c=$(basename "$f"); c="${c%.*}"; }
+            if grep -qE "((^|[^A-Za-z0-9_])abstract[[:space:]]([^(={]*[[:space:]])?class|(^|[^A-Za-z0-9_@])(interface|trait))[[:space:]]+${c}([^A-Za-z0-9_]|\$)" "$PROJECT_DIR/$f"; then
+                echo "🔎 略過 abstract 的 ${c} (${f})" >&2
+            else
+                echo "$f"
+            fi
+        done
+    }
+
+    # 列出繼承某個 class 的測試 class，給「只找到 abstract class」時的錯誤訊息用
+    subclasses_of() {
+        (cd "$PROJECT_DIR" && printf '%s\0' "${TEST_FILES[@]}" \
+            | xargs -0 grep -l -E "(extends|with)[[:space:]]+$1([^A-Za-z0-9_]|\$)" 2>/dev/null) \
+            | sed 's|.*/||; s|\.[a-z]*$||' | sort -u | head -10 | paste -sd, - | sed 's/,/, /g'
+    }
+
     declare -A BY_MODULE=()
     MODULES=()
     FLAKY_YES=()
@@ -198,6 +223,13 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
                 echo "錯誤: 在 $PROJECT_DIR 找不到測試 class ${cls}"
                 exit 1
             fi
+            mapfile -t files < <(concrete_files "$cls" "${files[@]}")
+            if [ "${#files[@]}" -eq 0 ]; then
+                echo "錯誤: ${cls} 是 abstract class，本身不會被執行，請改填子類別"
+                subs=$(subclasses_of "$cls")
+                [ -n "$subs" ] && echo "       例如: ${subs}"
+                exit 1
+            fi
             # 同名的 class 有好幾個時，指定了 method 就只留有宣告該 method 的檔案
             # (都沒有的話可能定義在父類別，全部保留)；其餘情況全部都跑
             if [ "${#files[@]}" -gt 1 ] && [ -n "$method" ]; then
@@ -211,6 +243,17 @@ if [ "${#TESTS[@]}" -gt 0 ]; then
                 | xargs -0 grep -l -E "(void|def)[[:space:]]+${method}[[:space:]]*\(" 2>/dev/null || true)
             if [ "${#files[@]}" -eq 0 ]; then
                 echo "錯誤: 在 $PROJECT_DIR 找不到測試 method ${method}"
+                exit 1
+            fi
+            abstract_files=("${files[@]}")
+            mapfile -t files < <(concrete_files "" "${files[@]}")
+            if [ "${#files[@]}" -eq 0 ]; then
+                echo "錯誤: method ${method} 只宣告在 abstract class 裡，請改填 子類別.${method}"
+                for f in "${abstract_files[@]}"; do
+                    c=$(basename "$f"); c="${c%.*}"
+                    subs=$(subclasses_of "$c")
+                    [ -n "$subs" ] && echo "       ${c} 的子類別: ${subs}"
+                done
                 exit 1
             fi
         fi
