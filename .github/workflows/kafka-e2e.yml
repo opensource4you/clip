@@ -5,7 +5,7 @@
 # Runner 說明見 .github/self-hosted-runner.md
 
 name: kafka-e2e
-run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.mode != 'deflake=3' && format(' {0}', inputs.mode) || '' }}"
+run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.mode != 'deflake=3' && format(' {0}', inputs.mode) || '' }}${{ inputs.cloud == 'gcp' && ' gcp' || '' }}"
 
 on:
   workflow_dispatch:
@@ -44,6 +44,12 @@ on:
         type: choice
         options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
         default: "deflake=3"
+      # gcp 是 OS4Y 的 GCP 專案上另一套 GARM，scale set 名字多一個 -gcp，大小一樣由 plan 決定，各自同時最多一台
+      cloud:
+        description: VM 開在哪裡
+        type: choice
+        options: [openstack, gcp]
+        default: openstack
 
 permissions:
   contents: read
@@ -62,6 +68,7 @@ jobs:
       TC_PATHS: ${{ inputs.tc_paths }}
       KAFKA_MODE: ${{ inputs.kafka_mode }}
       MODE: ${{ inputs.mode }}
+      CLOUD: ${{ inputs.cloud }}
       # 估出來的測試數不超過這個就用 small。每個 @matrix / @parametrize 只算一個，@matrix 展開的組合數不算，
       # 所以還是會低估
       SMALL_MAX_TESTS: "15"
@@ -108,6 +115,7 @@ jobs:
             small) runner=kafka-e2e-small ;;
             large) runner=kafka-e2e ;;
           esac
+          [ "$CLOUD" = gcp ] && runner="${runner}-gcp"
           echo "runner=$runner" >> "$GITHUB_OUTPUT"
           echo "size: $size -> $runner，$why"
           echo "VM: \`$runner\`（$size，$why）" >> "$GITHUB_STEP_SUMMARY"
