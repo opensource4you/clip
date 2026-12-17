@@ -5,7 +5,7 @@
 #   https://opensource4you.github.io/clip/             open PRs
 #   https://opensource4you.github.io/clip/merged.html  最近 30 天 merged
 #   https://opensource4you.github.io/clip/reviews.html 最近 30 天 review 過別人的 PR
-# open 和 merged 頁的右下角會隨機顯示 github/kudos.json 裡的一句稱讚（手動維護）。
+# open、merged、reviews 三頁的右下角都會隨機顯示 github/kudos.json 裡的一句稱讚（手動維護）。
 
 name: community-prs
 
@@ -70,10 +70,10 @@ jobs:
           if [ "$FULL" = 1 ]; then
             python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
               --state merged --since "$SINCE" \
-              --out site/merged.html
+              --kudos kudos.json --out site/merged.html
             python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
               --role reviewer --state any --since "$SINCE" \
-              --out site/reviews.html
+              --kudos kudos.json --out site/reviews.html
             date +%s > site/full-build.txt
           fi
 
