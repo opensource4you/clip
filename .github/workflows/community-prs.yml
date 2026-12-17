@@ -5,6 +5,7 @@
 #   https://opensource4you.github.io/clip/             open PRs
 #   https://opensource4you.github.io/clip/merged.html  最近 30 天 merged
 #   https://opensource4you.github.io/clip/reviews.html 最近 30 天 review 過別人的 PR
+# open 和 merged 頁的右下角會隨機顯示 github/kudos.json 裡的一句稱讚（手動維護）。
 
 name: community-prs
 
@@ -17,6 +18,7 @@ on:
     paths:
       - github/community_prs.py
       - github/people_all.json
+      - github/kudos.json
       - .github/workflows/community-prs.yml
 
 permissions:
@@ -49,7 +51,7 @@ jobs:
           SINCE="$(date -u -d '30 days ago' +%F)"
           NAV=(--nav "open=index.html" --nav "merged 30d=merged.html" --nav "reviews 30d=reviews.html")
           python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
-            --out site/index.html
+            --kudos kudos.json --out site/index.html
 
           # 排程觸發時，若線上的 merged / reviews 還夠新就直接沿用；
           # 手動、push，或線上版本抓不到 / 太舊時才重抓。用時間戳而不是看幾點，排程被丟掉也不會漏。

@@ -1,0 +1,1208 @@
+{
+ "0lai0": [
+  {
+   "text": "在 DataFusion Comet 遇到負 scale 的 decimal 轉型與運算時，改為安全地退回 Spark 執行。",
+   "ref": "apache/datafusion-comet#5050"
+  },
+  {
+   "text": "讓 DataFusion Comet 在 JNI 邊界上，不論 SparkError 藏在 error chain 哪一層都找得出來。",
+   "ref": "apache/datafusion-comet#4653"
+  },
+  {
+   "text": "把 DataFusion Comet 視窗函數上下界 offset 的序列化邏輯整合成一套共用。",
+   "ref": "apache/datafusion-comet#7107"
+  }
+ ],
+ "0yukali0": [
+  {
+   "text": "在 Flyte 讓 action 和 pod 都會套用預設的 task resource 設定。",
+   "ref": "flyteorg/flyte#8372"
+  },
+  {
+   "text": "在 Flyte 實作了用批次處理來處理 notification 的機制。",
+   "ref": "flyteorg/flyte#8117"
+  },
+  {
+   "text": "正在讓 Flyte 在跨 namespace 的情境下支援 copilot 掛載、使用者自訂 secret 和 secret 回收。",
+   "ref": "flyteorg/flyte#8456"
+  }
+ ],
+ "400Ping": [
+  {
+   "text": "在 Ray Data 讓 predicate pushdown 能穿過 join，把過濾條件拆開往兩側下推。",
+   "ref": "ray-project/ray#67122"
+  },
+  {
+   "text": "讓 Ray Data 的 Dataset.join 支援 condition，還能自動從中抽出 equi-join 的 key。",
+   "ref": "ray-project/ray#67590"
+  },
+  {
+   "text": "review KubeRay 的 per-pod FQDN mTLS 功能時，親自在叢集上重現 rollout 後新連線因憑證不符而失敗，還點出這個錯誤是無聲的。",
+   "ref": "kuberay-project/kuberay#5191"
+  }
+ ],
+ "aaron-y-chen": [
+  {
+   "text": "review Airflow 的 DAG.test() 時，想到 child Dag 搬到新檔案後仍會觸發過期的 serialized 版本，抓出一個隱藏的邊界情況。",
+   "ref": "apache/airflow#72906"
+  },
+  {
+   "text": "review Airflow Helm chart 的 KEDA authenticationRef 時，發現 worker 仍會拿到用不到的 KEDA_DB_CONN。",
+   "ref": "apache/airflow#75220"
+  },
+  {
+   "text": "把 Airflow 的 Kerberos worker sidecar 改成以 Kubernetes 原生 sidecar 方式執行。",
+   "ref": "apache/airflow#72555"
+  }
+ ],
+ "addmulchueh": [
+  {
+   "text": "正在修正 Kafka Connect 中 Cast#parseFieldTypes 的錯誤處理。",
+   "ref": "apache/kafka#24469"
+  },
+  {
+   "text": "正在清掉 Kafka AlterConfigsRequest 協定定義中的 mapKey 用法。",
+   "ref": "apache/kafka#24603"
+  },
+  {
+   "text": "正在移除 Kafka DeleteTopicsRequest 裡已經用不到的舊版本檢查。",
+   "ref": "apache/kafka#24395"
+  }
+ ],
+ "Andrushika": [
+  {
+   "text": "review Airflow 稽核日誌的分頁時，發現依 owner_display_name 排序會讓 next_cursor 無限循環。",
+   "ref": "apache/airflow#76932"
+  },
+  {
+   "text": "review Airflow 在 fork 跑 CI 的 AIP-120 設計時，注意到每日 flaky test 報告會被只有 gate 的 run 佔滿。",
+   "ref": "apache/airflow#74819"
+  },
+  {
+   "text": "在 Airflow 加上檢查，擋下測試中沒有 spec 或 autospec 的新 mock。",
+   "ref": "apache/airflow#77463"
+  }
+ ],
+ "andyhuangdev": [
+  {
+   "text": "為 Ozone 的 Object Lock 打下基礎，加上 protobuf schema 和保留期限模型。",
+   "ref": "apache/ozone#11293"
+  },
+  {
+   "text": "修好 Ozone OBS bucket 的 ListObjects 遇到開頭斜線時的處理。",
+   "ref": "apache/ozone#12167"
+  },
+  {
+   "text": "review Ozone Recon 支援 SQLite 時，發現升級期間 NSSummary 重建的重試只記在記憶體裡，提醒要持久化。",
+   "ref": "apache/ozone#11650"
+  }
+ ],
+ "apullo777": [
+  {
+   "text": "review Kueue 彈性 Job 縮容的改動時，重現出 eviction 回歸問題，Workload 已被驅逐卻仍佔著 quota。",
+   "ref": "kubernetes-sigs/kueue#17374"
+  },
+  {
+   "text": "review Kueue MultiKueue 的 workload 停用流程時，推演出兩個 worker 的情境下會有一份 pending copy 沒被標記。",
+   "ref": "kubernetes-sigs/kueue#18012"
+  },
+  {
+   "text": "讓 Kueue MultiKueue 在 workload 所在叢集斷線時，改透過另一個 MultiKueueCluster 延後清理。",
+   "ref": "kubernetes-sigs/kueue#19405"
+  }
+ ],
+ "billygoatish": [
+  {
+   "text": "修好 Ozone OM 在 leader 切換或 RPC 逾時後 bootstrap 失敗的問題。",
+   "ref": "apache/ozone#11893"
+  },
+  {
+   "text": "讓 Ozone 的 lifecycle 規則遇到欄位缺漏的 tag filter 時直接拒絕。",
+   "ref": "apache/ozone#11975"
+  },
+  {
+   "text": "把 Ozone 的版本檢查從 compareTo 改成 isSupportedBy，讓判斷回到正確的語意。",
+   "ref": "apache/ozone#12002"
+  }
+ ],
+ "brandboat": [
+  {
+   "text": "整理 Kafka 的 ExpiringErrorCache，把更新改成批次處理並清理相關程式。",
+   "ref": "apache/kafka#22423"
+  },
+  {
+   "text": "正在修正 Kafka StreamsGroupHeartbeatRequestManager 在 UNSUBSCRIBED 或 FATAL 狀態下的等待時間。",
+   "ref": "apache/kafka#24559"
+  },
+  {
+   "text": "正在讓 Kafka 的所有連結都能透過腳本統一更新。",
+   "ref": "apache/kafka#24656"
+  }
+ ],
+ "ccoliu": [
+  {
+   "text": "讓 Airflow task loop 中產生的 asset event 能對應回所屬的那一輪迭代。",
+   "ref": "apache/airflow#76840"
+  },
+  {
+   "text": "讓 Airflow API server 序列化 Dag 和 deadline 清單時不再佔住 event loop。",
+   "ref": "apache/airflow#76525"
+  },
+  {
+   "text": "讓 Airflow 的 LLM batch 與 durable Strands 狀態依 task loop 的每一輪迭代分開記錄。",
+   "ref": "apache/airflow#76201"
+  }
+ ],
+ "chenyulin0719": [
+  {
+   "text": "review YuniKorn 的 placeholder rollback 修正時，推演出 gang 排程逾時後 app 會一直留在使用者配額追蹤裡。",
+   "ref": "apache/yunikorn-core#1190"
+  },
+  {
+   "text": "review YuniKorn Web 的相依套件更新時，本機跑 pnpm audit 發現漏洞還沒修完，指出要再升級 undici。",
+   "ref": "apache/yunikorn-web#292"
+  },
+  {
+   "text": "review YuniKorn core 的測試清理時，發現其他 package 的測試只停掉 event system，提議加一個測試專用的清理方法。",
+   "ref": "apache/yunikorn-core#1198"
+  }
+ ],
+ "CheyuWu": [
+  {
+   "text": "在 Ray Data 的查詢最佳化中，把多餘的 aggregation shuffle 消除掉。",
+   "ref": "ray-project/ray#67198"
+  },
+  {
+   "text": "修好 KubeRay 暫停 RayCluster 時 Volcano PodGroup 沒被清掉、一直佔住 queue 資源的問題。",
+   "ref": "kuberay-project/kuberay#5200"
+  },
+  {
+   "text": "review KubeRay 時想到 Kueue 搶占 RayCluster 的短暫空窗，新建的 RayJob 仍可能被派到正在刪除的叢集。",
+   "ref": "kuberay-project/kuberay#5491"
+  }
+ ],
+ "chia7712": [
+  {
+   "text": "review YuniKorn 的安全模型文件時，看出 streaming 限流拿 Host 當 key 並不正確，應該改用 RemoteAddr。",
+   "ref": "apache/yunikorn-core#1176"
+  },
+  {
+   "text": "review Kafka 的測試搬遷時，建議改用 composition 的寫法，避免再長出一個 god object。",
+   "ref": "apache/kafka#24496"
+  },
+  {
+   "text": "正在用一個 demo 展示 Kafka KIP-1311 如何透過 Metrics.Internal 讓 Time 維持內部 API。",
+   "ref": "apache/kafka#24335"
+  }
+ ],
+ "ChickenBenny": [
+  {
+   "text": "讓 Airflow 透過 language SDK 執行的任務也會遵守 execution_timeout。",
+   "ref": "apache/airflow#74869"
+  },
+  {
+   "text": "修好 Flyte 在 notification 遺失時 watch stream 失去同步的問題，改成會自動重新同步。",
+   "ref": "flyteorg/flyte#8240"
+  },
+  {
+   "text": "review Airflow 的 Dag 原始碼權限檢查時，發現 Dag 被標成 stale 後檢查會整個被跳過，幫大家擋下一個權限漏洞。",
+   "ref": "apache/airflow#78637"
+  }
+ ],
+ "chihsuan": [
+  {
+   "text": "review Ozone Recon 時發現 runTask 拋出 Error 會被當成成功的執行紀錄，提醒補上失敗處理。",
+   "ref": "apache/ozone#11585"
+  },
+  {
+   "text": "review Ozone S3G 的 x-amz-expiration header 時，發現非 RATIS key 的 streaming PUT 會把它漏掉。",
+   "ref": "apache/ozone#12161"
+  },
+  {
+   "text": "為 Ozone 寫了一支腳本，自動比對 Jira 的 fix version 和 git commit 是否一致。",
+   "ref": "apache/ozone#12308"
+  }
+ ],
+ "chungen0126": [
+  {
+   "text": "修好 Ozone ListMultipartUploads 在 key-marker 排序在 prefix 之前時拿不到任何 upload 的問題。",
+   "ref": "apache/ozone#11862"
+  },
+  {
+   "text": "修好 Ozone ListObjects 在 Prefix 為斜線時，分頁可能永遠不會結束的問題。",
+   "ref": "apache/ozone#12105"
+  },
+  {
+   "text": "review Ozone 的 CompleteMultipartUpload 時，想到滾動升級期間新舊 OM 行為會不一致，幫大家擋下一個相容性問題。",
+   "ref": "apache/ozone#11918"
+  }
+ ],
+ "chungyichi": [
+  {
+   "text": "讓 Kafka 寫入 partition state znode 時改用 ZK controller epoch。",
+   "ref": "apache/kafka#23946"
+  },
+  {
+   "text": "review YuniKorn 安全模型文件時，說明用 r.Host 限流會讓單一 client 霸佔所有 streaming 連線。",
+   "ref": "apache/yunikorn-core#1176"
+  },
+  {
+   "text": "正在為 YuniKorn k8shim 補上 application 完成與 app ID 重複使用的 e2e 測試。",
+   "ref": "apache/yunikorn-k8shim#1152"
+  }
+ ],
+ "ColtenOuO": [
+  {
+   "text": "讓 Airflow 在自訂唯讀 allowed_types 時，SQL deep scan 依然保持開啟。",
+   "ref": "apache/airflow#76688"
+  },
+  {
+   "text": "正在把 Airflow 最慢的核心 DB 測試類型拆開來跑，加快測試工作。",
+   "ref": "apache/airflow#75835"
+  },
+  {
+   "text": "正在讓 Airflow 的 durable journal 在 Object Storage 寫入失敗時跳過該步驟。",
+   "ref": "apache/airflow#76824"
+  }
+ ],
+ "cool9850311": [
+  {
+   "text": "修好 DataFusion 在多個 partition 的輸入加上 LIMIT 時，視窗函數算出錯誤值的問題。",
+   "ref": "apache/datafusion#27532"
+  },
+  {
+   "text": "讓 DataFusion 能把 limit 推過計畫中的每一個 window，而不只是第一個。",
+   "ref": "apache/datafusion#26773"
+  },
+  {
+   "text": "review DataFusion 浮點排序的修正時，發現開啟 Parquet filter pushdown 後零與負零的順序仍然錯誤。",
+   "ref": "apache/datafusion#28233"
+  }
+ ],
+ "CuteChuanChuan": [
+  {
+   "text": "讓 DataFusion Comet 寫 Parquet 到 HDFS 時改依大小切 row group，而不是每個 batch 切一次。",
+   "ref": "apache/datafusion-comet#7936"
+  },
+  {
+   "text": "修正 DataFusion 還原 aggregate key 的 projection，改成依位置而不是依名稱對應。",
+   "ref": "apache/datafusion#27529"
+  },
+  {
+   "text": "修好 DataFusion 中 nvl2 的結果型別會受第一個參數影響的問題。",
+   "ref": "apache/datafusion#26498"
+  }
+ ],
+ "cychiu8": [
+  {
+   "text": "正在修正 Ozone 覆寫 commit 被拒絕後，cache 裡殘留 OVERWRITTEN_HSYNC_KEY 紀錄的問題。",
+   "ref": "apache/ozone#11897"
+  }
+ ],
+ "dancingactor": [
+  {
+   "text": "在 Ray Core 確保 placement group 被移除時，綁在上面的 actor 一定會被銷毀而不是重啟。",
+   "ref": "ray-project/ray#68910"
+  },
+  {
+   "text": "改成不透過 preexec_fn 啟動特定 server，修好 Ray 偶發的啟動 crash。",
+   "ref": "ray-project/ray#67947"
+  },
+  {
+   "text": "review Ray 的 placement group 移除流程時，提出建立 PG 到 actor 的對應表，避免每次都掃過所有 actor。",
+   "ref": "ray-project/ray#67170"
+  }
+ ],
+ "dino2895": [
+  {
+   "text": "把 Kafka 的 api-checker 接進 CI，讓 API 檢查每次都會自動執行。",
+   "ref": "apache/kafka#23012"
+  },
+  {
+   "text": "把 Kafka BrokerTopicStats 的測試案例搬進 BrokerTopicMetricsTest，讓測試結構更整齊。",
+   "ref": "apache/kafka#23330"
+  },
+  {
+   "text": "正在讓 Ozone S3G 處理 PUT_OBJECT_TAGGING 時不再呼叫 getS3Volume。",
+   "ref": "apache/ozone#11736"
+  }
+ ],
+ "dybyte": [
+  {
+   "text": "改進 Kafka 的 git.py，讓發版時產生的貢獻者名單更準確。",
+   "ref": "apache/kafka#23973"
+  },
+  {
+   "text": "為 Kafka 補上整合測試，驗證 static member 替換時會因 group.max.size 擋下降級。",
+   "ref": "apache/kafka#24482"
+  },
+  {
+   "text": "正在修 Kafka 重新分配後，已被移除的 replica 仍留在 ELR 裡的問題。",
+   "ref": "apache/kafka#24563"
+  }
+ ],
+ "Eason09053360": [
+  {
+   "text": "review YuniKorn 的 quota preemption 時，重現出 parentPreemptableResource 為 nil 會讓 scheduler 崩潰的情況。",
+   "ref": "apache/yunikorn-core#1210"
+  },
+  {
+   "text": "review Airflow 遮蔽連線密碼的 PR 時，實測發現 extra 裡的 api_key 仍會從 CLI 外洩。",
+   "ref": "apache/airflow#75215"
+  },
+  {
+   "text": "讓 Airflow Go SDK 在 task 回傳非 JSON 值時直接失敗，不再卡住。",
+   "ref": "apache/airflow#75601"
+  }
+ ],
+ "Efutrrionpy": [
+  {
+   "text": "讓 Ray Data 的 write_sql 寫入時保留 dataset 原本的欄位順序。",
+   "ref": "ray-project/ray#68426"
+  },
+  {
+   "text": "review Ray Data 的 shuffle 目錄清理時，實測發現被取消的 mapper 晚一步 mkdir 仍會留下空目錄。",
+   "ref": "ray-project/ray#68522"
+  },
+  {
+   "text": "review Ray Data 保留 schema 的 PR 時，找出混合型別的欄位會讓原本能跑的迭代直接失敗。",
+   "ref": "ray-project/ray#68852"
+  }
+ ],
+ "F64116045": [
+  {
+   "text": "為 Ozone 加上 S3 的 GetBucketObjectLockConfiguration，補齊 Object Lock 的重要一塊。",
+   "ref": "apache/ozone#12261"
+  },
+  {
+   "text": "修好 Ozone SCM 在套用 transaction 期間產生不一致 checkpoint 的問題。",
+   "ref": "apache/ozone#11837"
+  },
+  {
+   "text": "review Ozone 區塊刪除的 PR 時，發現 DN 掛掉會讓其他 replica 的 ACK 被忽略、transaction 被重送。",
+   "ref": "apache/ozone#12016"
+  }
+ ],
+ "fat-catTW": [
+  {
+   "text": "review Airflow callback 終態 API 時，發現 scheduler 的 fallback 可能和新的 state endpoint 發生 race。",
+   "ref": "apache/airflow#75253"
+  },
+  {
+   "text": "review Airflow dagTags 改用 async session 時，提醒自訂 auth manager 的既有 override 會失去相容性。",
+   "ref": "apache/airflow#76925"
+  },
+  {
+   "text": "在 Kueue 的 preemption 改用 heap 合併快取的候選者，讓搶占計算更有效率。",
+   "ref": "kubernetes-sigs/kueue#18505"
+  }
+ ],
+ "frankvicky": [
+  {
+   "text": "在 Kafka 修好了 producer 有多個 in-flight batch 時會出現 out of order sequence 的問題。",
+   "ref": "apache/kafka#23663"
+  },
+  {
+   "text": "review Kafka Streams 的 headers-aware state store 時，發現 store 從 source topic restore 後 headers 跟線上不一致。",
+   "ref": "apache/kafka#23864"
+  },
+  {
+   "text": "review Kafka producer close() 的修正時，指出 coordinator 連不上時 close 仍可能卡住。",
+   "ref": "apache/kafka#23857"
+  }
+ ],
+ "FrankYang0529": [
+  {
+   "text": "讓 Airflow Java SDK 的 task 在 Airflow 要求停止時，能透過 onKill 好好收尾。",
+   "ref": "apache/airflow#75538"
+  },
+  {
+   "text": "review Kafka EndToEndAuthorizationTest 改寫成 Java 時，發現重試會吞掉授權錯誤，讓測試少了原本的把關。",
+   "ref": "apache/kafka#24357"
+  },
+  {
+   "text": "review Airflow breeze 載入 fork CI image 的 PR 時，發現 image 名稱帶著 fork 的 repo，breeze 會找錯名字。",
+   "ref": "apache/airflow#78386"
+  }
+ ],
+ "Future-Outlier": [
+  {
+   "text": "整理 KubeRay 文件，移除 set_up_collector.md 裡過時的 postStart hook 說明。",
+   "ref": "kuberay-project/kuberay#5083"
+  }
+ ],
+ "fweilun": [
+  {
+   "text": "正在為 SGLang 的 MLX 後端開發 tiled paged prefill kernel，專門處理 radix prefix 的批次。",
+   "ref": "sgl-project/sglang#48484"
+  }
+ ],
+ "gabriellefu": [
+  {
+   "text": "為 Kafka Streams 加上 RackAwareStandbyPicker，讓 standby task 能依 rack 分散放置。",
+   "ref": "apache/kafka#23790"
+  },
+  {
+   "text": "讓 Kafka admin client 在 metadata 重新整理之間改用 exponential backoff。",
+   "ref": "apache/kafka#24115"
+  },
+  {
+   "text": "review Kafka sticky assignor 的 PR 時，發現預設設定沒有 standby，新的 quota 檢查其實沒被測到。",
+   "ref": "apache/kafka#23591"
+  }
+ ],
+ "GNITOAHC": [
+  {
+   "text": "讓 Ray Serve 會確認 rank 重新分配後 reconfigure 的執行結果。",
+   "ref": "ray-project/ray#67923"
+  },
+  {
+   "text": "讓 Ray Serve 在 UPDATING 以外的狀態也能回報 deployment actor 的終止性失敗。",
+   "ref": "ray-project/ray#66910"
+  },
+  {
+   "text": "修正 Ray Serve 的 multiplexed model ID 索引，讓已完成的請求會被移除。",
+   "ref": "ray-project/ray#68085"
+  }
+ ],
+ "guan404ming": [
+  {
+   "text": "讓 Airflow 的 LLM operator 在 require_approval 時也支援多模態 prompt。",
+   "ref": "apache/airflow#74388"
+  },
+  {
+   "text": "為 Airflow TS SDK 加上 label()，可以替 task 之間的連線加上標籤。",
+   "ref": "apache/airflow#74494"
+  },
+  {
+   "text": "review Airflow 靜態 operator extra link 的 PR 時，發現 TS 測試仍預期舊的 SERIALIZATION_VERSION 而會失敗。",
+   "ref": "apache/airflow#76627"
+  }
+ ],
+ "henry3260": [
+  {
+   "text": "讓 Kueue 的 MultiKueue 支援 SparkApplication，Spark 工作也能跨叢集派送。",
+   "ref": "kubernetes-sigs/kueue#20214"
+  },
+  {
+   "text": "修好 Airflow Go SDK 中下游 Go task 無法解碼上游 task 結果的問題。",
+   "ref": "apache/airflow#77092"
+  },
+  {
+   "text": "review Kueue TrainJob 的錯誤處理時，發現改動會讓 validating webhook 改回 404 NotFound。",
+   "ref": "kubernetes-sigs/kueue#20515"
+  }
+ ],
+ "hevinhsu": [
+  {
+   "text": "讓 Ozone S3 Gateway 的 AbortMultipartUpload 改走 S3ClientProtocol delegation。",
+   "ref": "apache/ozone#12097"
+  }
+ ],
+ "hsiang-c": [
+  {
+   "text": "正在讓 Comet 遇到帶 authority 的 file scheme URI 時改由 Spark 處理。",
+   "ref": "apache/datafusion-comet#7918"
+  },
+  {
+   "text": "正在幫 Comet 移除自行 fork 的 RESTCatalogAdapter，讓程式碼更精簡。",
+   "ref": "apache/datafusion-comet#7931"
+  }
+ ],
+ "HsiaoHungKai": [
+  {
+   "text": "讓 KubeRay 在選定的 RayCluster 被 suspend 時，直接把 RayJob 標為失敗。",
+   "ref": "kuberay-project/kuberay#5491"
+  },
+  {
+   "text": "review KubeRay 的 RayJob idle termination gate 時，發現 RayCluster 重建後 annotation 永遠不會被移除。",
+   "ref": "kuberay-project/kuberay#5547"
+  },
+  {
+   "text": "review KubeRay 的 headFailurePolicy 時，指出 OnFailure 也該被拒絕，而且還缺對應的測試。",
+   "ref": "kuberay-project/kuberay#5416"
+  }
+ ],
+ "HuangTing-Yao": [
+  {
+   "text": "review YuniKorn placeholder timeout 時，發現正在跑的 Spark driver 等真實 pod 也可能被刪掉。",
+   "ref": "apache/yunikorn-core#1220"
+  },
+  {
+   "text": "review YuniKorn victim 排序測試重構時，發現舊測試順帶驗證的比較順序在新版消失了。",
+   "ref": "apache/yunikorn-core#1241"
+  },
+  {
+   "text": "review YuniKorn k8shim 的鎖修正時，設計出能在 master 上穩定重現 race 的測試。",
+   "ref": "apache/yunikorn-k8shim#1126"
+  }
+ ],
+ "hysuuuu": [
+  {
+   "text": "正在把 KubeRay History Server 的 S3 後端遷移到 aws-sdk-go-v2。",
+   "ref": "kuberay-project/kuberay#5426"
+  },
+  {
+   "text": "讓 Kafka 的 SaslAuthenticatorTest 改為驗證具體的連線失敗原因。",
+   "ref": "apache/kafka#23485"
+  },
+  {
+   "text": "為 Kafka 補上更新整個叢集預設 broker 設定的 javadoc 說明。",
+   "ref": "apache/kafka#23487"
+  }
+ ],
+ "Icewind52": [
+  {
+   "text": "為 Kafka 加上 ResourceType.CLUSTER_MIRROR，替 cluster mirror 的 ACL 打好基礎。",
+   "ref": "apache/kafka#24340"
+  },
+  {
+   "text": "讓 Flyte 透過 Sentry 回報 active runs、actions 與 apps 的 gauge 指標。",
+   "ref": "flyteorg/flyte#8344"
+  },
+  {
+   "text": "review Flyte devbox 的 Apple Silicon 設定時，發現 sed 比對不到也會默默成功，產生少了 bridge 的設定。",
+   "ref": "flyteorg/flyte#8275"
+  }
+ ],
+ "Jadiouo": [
+  {
+   "text": "review Ray Pool map_async 的修正時，實測重現 callback 收到的結果順序和 get() 不一致。",
+   "ref": "ray-project/ray#67582"
+  },
+  {
+   "text": "review Ray Data prefetcher 的修正時，實測確認舊版提早結束迭代會留下 Prefetcher thread。",
+   "ref": "ray-project/ray#67355"
+  },
+  {
+   "text": "正在讓 Ray Data 的 split_at_indices 與 train_test_split 保留資料列的順序。",
+   "ref": "ray-project/ray#67739"
+  }
+ ],
+ "jason810496": [
+  {
+   "text": "為 Airflow 的 TypeScript SDK 加上 task loops 功能。",
+   "ref": "apache/airflow#76539"
+  },
+  {
+   "text": "讓 Airflow 語言 SDK 的 task XCom 也能套用設定好的 XCom backend。",
+   "ref": "apache/airflow#75184"
+  },
+  {
+   "text": "review Airflow Java SDK 讀取 Dag run conf 的 PR 時，發現陣列裡的 null 會被默默轉成 0。",
+   "ref": "apache/airflow#75542"
+  }
+ ],
+ "jayzhan211": [
+  {
+   "text": "修好 DataFusion 中 per-partition 常數排在 ordering 開頭時觸發的 SanityCheckPlan 錯誤。",
+   "ref": "apache/datafusion#27191"
+  },
+  {
+   "text": "讓 DataFusion 的 dictionary 處理成本不再隨 group 數量一起成長。",
+   "ref": "apache/datafusion#26703"
+  },
+  {
+   "text": "review DataFusion 的 SQL planner 重構時，發現 pipe 語法在 USING join 後的 ORDER BY 輸出欄位變了。",
+   "ref": "apache/datafusion#27682"
+  }
+ ],
+ "jeffoodchain": [
+  {
+   "text": "讓 Flyte 把 action 事件發送成 Kubernetes Events，方便直接在叢集裡觀察。",
+   "ref": "flyteorg/flyte#8116"
+  },
+  {
+   "text": "修好 Flyte 的 task pod 沒有套用 run 層級 service account 設定的問題。",
+   "ref": "flyteorg/flyte#8414"
+  },
+  {
+   "text": "review Flyte 的 WatchForUpdates gauge 時，用兩個 pod 實測發現指標會互相覆蓋而不是加總。",
+   "ref": "flyteorg/flyte#8529"
+  }
+ ],
+ "jiafu1115": [
+  {
+   "text": "為 Kafka 補上 KIP-1241 的文件，讓這個新功能有清楚的使用說明。",
+   "ref": "apache/kafka#23520"
+  },
+  {
+   "text": "在 Kafka 4.4.0 官網更新時，細心發現發佈頁面可能漏列了部分 KIP，主動提出來確認。",
+   "ref": "apache/kafka-site#928"
+  }
+ ],
+ "JiayaoS": [
+  {
+   "text": "為 Kafka 加上驗證 native image reflect-config 的單元測試，替 native 模式多了一道把關。",
+   "ref": "apache/kafka#23837"
+  },
+  {
+   "text": "把 Kafka inter-broker 的 NetworkClient factory 搬進 server module，讓 broker 程式碼的模組化又往前一步。",
+   "ref": "apache/kafka#22346"
+  }
+ ],
+ "jim0987795064": [
+  {
+   "text": "把 Kafka 裡的 ConfigType 整個拿掉，讓設定相關的程式碼更精簡。",
+   "ref": "apache/kafka#24263"
+  },
+  {
+   "text": "改進 Kafka 的 wrapper.gradle，讓它能自動找到 Gradle wrapper 的下載網址。",
+   "ref": "apache/kafka#24243"
+  },
+  {
+   "text": "在 Kafka 文件寫清楚 ProducerRecord 預設 partitioner 實際使用的分區策略。",
+   "ref": "apache/kafka#24522"
+  }
+ ],
+ "Jimmy-0": [
+  {
+   "text": "讓 KubeRay History Server 的 CollectorOptions 可以設定 securityContext，部署在重視安全的環境更方便。",
+   "ref": "kuberay-project/kuberay#5343"
+  }
+ ],
+ "JimmyWang6": [
+  {
+   "text": "正在讓 Kafka 的 share fetch 在 record limit 模式下略過沒有 lag 的 partition。",
+   "ref": "apache/kafka#24604"
+  }
+ ],
+ "justinyeh1995": [
+  {
+   "text": "為 KubeRay 的 v1 RayCluster CRD 加上 idleSuspend 與 idleTerminationOptions，讓閒置的叢集可以自動暫停或回收。",
+   "ref": "kuberay-project/kuberay#5210"
+  },
+  {
+   "text": "在 KubeRay 修好了 Pod 建立失敗時，RayCluster 某些 worker group 會被餓死、遲遲建不起來的問題。",
+   "ref": "kuberay-project/kuberay#5386"
+  },
+  {
+   "text": "review KubeRay History Server 時親手測了 placement group，抓到 CPU 用量輸出會出現 float64 誤差。",
+   "ref": "kuberay-project/kuberay#5538"
+  }
+ ],
+ "kevin85421": [
+  {
+   "text": "讓 Kueue 的 MultiKueue 支援 RayService worker autoscaling，跨叢集的 Ray 服務也能彈性擴縮。",
+   "ref": "kubernetes-sigs/kueue#16259"
+  },
+  {
+   "text": "讓 Ray autoscaler v2 把資源需求用不到的 pending 節點縮掉，不再白白佔著位置。",
+   "ref": "ray-project/ray#67102"
+  },
+  {
+   "text": "review Kueue 釋放閒置 RayCluster 配額的改動時，提醒要清掉 on hold 標記，workload 才能重新被接納。",
+   "ref": "kubernetes-sigs/kueue#18778"
+  }
+ ],
+ "kevinhongzl": [
+  {
+   "text": "修好了 Airflow 的 GCSToBigQueryOperator 寫入非每日分割資料表時的問題。",
+   "ref": "apache/airflow#78646"
+  },
+  {
+   "text": "讓 Airflow Grid view 用堆疊卡片呈現 task group 的狀態，群組裡的情況一眼就看得出來。",
+   "ref": "apache/airflow#75442"
+  },
+  {
+   "text": "讓 Airflow Grid view 也能顯示 mapped task 的次要狀態。",
+   "ref": "apache/airflow#74883"
+  }
+ ],
+ "kouki-tw": [
+  {
+   "text": "修好了 Kafka 在 ASF 停用 pull_request_target 之後，PR 自動加標籤失效的問題。",
+   "ref": "apache/kafka#24530"
+  },
+  {
+   "text": "修正 Kafka Streams system test 裡缺漏與沒用到的 topic，讓測試設定更乾淨。",
+   "ref": "apache/kafka#24499"
+  },
+  {
+   "text": "讓 Kafka 的 forgotten topics 測試在 Fetch v7 以後的版本都會跑到，補上原本被遺漏的驗證。",
+   "ref": "apache/kafka#24480"
+  }
+ ],
+ "Lee-W": [
+  {
+   "text": "在 Airflow common.ai 新增 AirflowTools adapter，讓 Claude Agent SDK 的 agent 能直接使用 common.ai 的 toolsets。",
+   "ref": "apache/airflow#74026"
+  },
+  {
+   "text": "review Airflow durable agent 的重試修正時，抓到成功後狀態沒有重設，之後的重試會重新呼叫模型而不是重播結果。",
+   "ref": "apache/airflow#76862"
+  },
+  {
+   "text": "review Airflow XCom 時區修正時，發現 timedelta 序列化版本一改，升級前的 deadline 就會被誤判成有差異。",
+   "ref": "apache/airflow#73748"
+  }
+ ],
+ "lucliu1108": [
+  {
+   "text": "修好了 Kafka Streams EOS 處理 task corruption 時，健康 task 的輸出被 abort 但輸入進度卻被保留的問題。",
+   "ref": "apache/kafka#24398"
+  },
+  {
+   "text": "修正 Kafka classic group 在成員因 GROUP_MAX_SIZE_REACHED 被拒絕後，還要空等 rebalance timeout 的問題。",
+   "ref": "apache/kafka#24141"
+  },
+  {
+   "text": "review Kafka in-memory state store 的 prefixScan 溢位修正時，建議補上 prefix 比 key 短的測試情境。",
+   "ref": "apache/kafka#22789"
+  }
+ ],
+ "lytt925": [
+  {
+   "text": "讓 Kafka 的 ConsoleConsumer 與 ConsoleShareConsumer 在 poll 提早回傳時，也會好好遵守 timeout-ms。",
+   "ref": "apache/kafka#24524"
+  },
+  {
+   "text": "讓 Kafka 測試用的 ClusterInstance#createTopic 把錯誤往外拋，不再默默吞掉失敗。",
+   "ref": "apache/kafka#23699"
+  },
+  {
+   "text": "在 Kafka 文件說明 group 人數上限如何套用到既有 group 與線上遷移的情境。",
+   "ref": "apache/kafka#24333"
+  }
+ ],
+ "m1a2st": [
+  {
+   "text": "在 Kafka 補上後續修正，讓清理後的 segment 溢出時仍能保留交易 metadata。",
+   "ref": "apache/kafka#23301"
+  },
+  {
+   "text": "review Kafka 新增 CLUSTER_MIRROR 資源類型時，發現 KIP-1279 要求的舊版本 UNSUPPORTED_VERSION 檢查還沒實作。",
+   "ref": "apache/kafka#24340"
+  },
+  {
+   "text": "把 Kafka 的 TransactionsBounceTest 從 Scala 改寫成 Java，讓測試的 Java 化又前進一步。",
+   "ref": "apache/kafka#23879"
+  }
+ ],
+ "machichima": [
+  {
+   "text": "讓 KubeRay History Server 能把運行中叢集的 log 分段上傳。",
+   "ref": "kuberay-project/kuberay#5347"
+  },
+  {
+   "text": "為 KubeRay CI 加上追蹤 flaky test 的 workflow bot，讓不穩定的測試更容易被看見。",
+   "ref": "kuberay-project/kuberay#5450"
+  },
+  {
+   "text": "review KubeRay 的 Volcano 網路拓撲支援時，指出 subgroup 應該像 Volcano 預設那樣繼承上層的 network topology。",
+   "ref": "kuberay-project/kuberay#5369"
+  }
+ ],
+ "majialoong": [
+  {
+   "text": "讓 Kafka 以相對路徑設定的 cordoned log directory 也會被正確套用。",
+   "ref": "apache/kafka#23241"
+  },
+  {
+   "text": "更新 Kafka 的 NOTICE-binary 並加上 verify_notice.py 檢查工具，讓授權聲明有了自動把關。",
+   "ref": "apache/kafka#22266"
+  },
+  {
+   "text": "改進 Kafka Connect REST API 的 OpenAPI 規格，讓 API 文件更完整。",
+   "ref": "apache/kafka#22762"
+  }
+ ],
+ "markwu7": [
+  {
+   "text": "讓 KubeRay 的 RayCronJob 在 jobTemplate 中可以帶上 labels、annotations 等 metadata。",
+   "ref": "kuberay-project/kuberay#5383"
+  },
+  {
+   "text": "為 KubeRay kubectl plugin 加上 TPU accelerator、topology 與主機數量的驗證。",
+   "ref": "kuberay-project/kuberay#5166"
+  }
+ ],
+ "mingyen066": [
+  {
+   "text": "正在讓 Kafka 的 kafka-consumer-groups --describe 能正確處理已被刪除的 topic。",
+   "ref": "apache/kafka#24098"
+  },
+  {
+   "text": "review Kafka ConsoleConsumer 的 timeout-ms 修正時，發現 ConsoleShareConsumer 也有一模一樣的迴圈問題。",
+   "ref": "apache/kafka#24524"
+  }
+ ],
+ "Narcisal": [
+  {
+   "text": "重構 Flyte executor，讓各個 plugin manager 共用同一個 k8s event watcher。",
+   "ref": "flyteorg/flyte#8502"
+  },
+  {
+   "text": "正在讓 Flyte 依 task_resource.mirror_limits_request 設定，自動補上沒有設定的 resource limit。",
+   "ref": "flyteorg/flyte#8602"
+  }
+ ],
+ "owenowenisme": [
+  {
+   "text": "讓 Ray Data 的 shuffle 預設改走 disk shuffle，換掉了資料重新分區時的預設路徑。",
+   "ref": "ray-project/ray#68763"
+  },
+  {
+   "text": "讓 Ray Data 的 shuffle map 可以和其他 map operator 融合在一起執行。",
+   "ref": "ray-project/ray#68433"
+  },
+  {
+   "text": "review Ray Data 的 ProjectionPushdown 時，發現 required 欄位為空集合會讓上游誤刪欄位，還附上重現程式。",
+   "ref": "ray-project/ray#68158"
+  }
+ ],
+ "Parkerhiphop": [
+  {
+   "text": "在 Kafka 把 DefaultRecordBatch 的 iterator 換成 streamingIterator，調整了讀取 record batch 的核心路徑。",
+   "ref": "apache/kafka#24239"
+  },
+  {
+   "text": "改善 Kafka native ducker image 建置時的 layer caching，讓測試映像檔重建更省時。",
+   "ref": "apache/kafka#24675"
+  },
+  {
+   "text": "改善 Kafka 在正常搬移 replica 時出現的錯誤訊息，讓訊息更清楚。",
+   "ref": "apache/kafka#21470"
+  }
+ ],
+ "peterhyliao": [
+  {
+   "text": "正在修正 Kueue 在 Workload 出錯後，LeaderWorkerSet Pod 的 reconcile 問題。",
+   "ref": "kubernetes-sigs/kueue#20450"
+  }
+ ],
+ "peterxcli": [
+  {
+   "text": "review Ozone 的 S3 DeleteObjects 時，想到滾動升級期間新舊 OM 對目錄的處理會不一致，擋下一個相容性問題。",
+   "ref": "apache/ozone#12106"
+  },
+  {
+   "text": "讓 Ozone OM 的 gRPC client 在 failover 時改用 RetryInvocationHandler 處理重試。",
+   "ref": "apache/ozone#12309"
+  },
+  {
+   "text": "在 Comet 修正 Parquet timestamp 溢位時的處理，讓使用者拿到和 Spark 一致的錯誤。",
+   "ref": "apache/datafusion-comet#5891"
+  }
+ ],
+ "pingsutw": [
+  {
+   "text": "review Flyte 依 queue 分派 cluster 的改動時，發現打錯 queue 名稱的 run 會回報成功卻永遠卡在 QUEUED。",
+   "ref": "flyteorg/flyte#8371"
+  },
+  {
+   "text": "review Flyte 等待 resource quota 的修正時，發現配額滿時每次 reconcile 都會重送建立請求，數量沒有上限。",
+   "ref": "flyteorg/flyte#8209"
+  },
+  {
+   "text": "修正 Flyte webapi 建立資源的時機，改在取得 allocation token 的那次呼叫就建立。",
+   "ref": "flyteorg/flyte#8563"
+  }
+ ],
+ "PoiBlackTea": [
+  {
+   "text": "正在修正 YuniKorn 搶占判斷的 mock 會清掉其他節點錯誤的問題，避免測試因為錯的原因而通過。",
+   "ref": "apache/yunikorn-core#1211"
+  },
+  {
+   "text": "review YuniKorn 拒絕應用程式的 e2e 測試時，指出 queue 不存在時測試也會通過，無法確認真的是 ACL 擋下。",
+   "ref": "apache/yunikorn-k8shim#1131"
+  },
+  {
+   "text": "review YuniKorn web 的相依套件更新時，發現新版 tar 需要更高的 Node 版本，會打破宣告的相容範圍。",
+   "ref": "apache/yunikorn-web#292"
+  }
+ ],
+ "popojk": [
+  {
+   "text": "在 EKS 上實測 Flyte 跨 namespace 的 secret 複製，發現大量子任務同時執行會撞上 409 Conflict，幫大家抓出一個並發問題。",
+   "ref": "flyteorg/flyte#8456"
+  },
+  {
+   "text": "在 Flyte V2 實作了 flyte recover，是一個份量很重的大型改動。",
+   "ref": "flyteorg/flyte#7825"
+  },
+  {
+   "text": "review Flyte 的 run 儲存設定時，指出 checkpoint 路徑必須從 raw output path 算，否則會找不到上一次的 checkpoint。",
+   "ref": "flyteorg/flyte#8026"
+  }
+ ],
+ "rayo5o": [
+  {
+   "text": "在 Ray Data 修好了 pyarrow 25 以上版本中，native tensor 欄位做 shuffle 和 join 會出錯的問題。",
+   "ref": "ray-project/ray#68072"
+  },
+  {
+   "text": "review Ray Data 的 CSV 切塊時，用各種引號、分隔符和換行組合做 fuzz 測試，確認切分不會悄悄算錯資料。",
+   "ref": "ray-project/ray#68516"
+  },
+  {
+   "text": "review Ray Data 的 seeded random shuffle 時，親手重現了同一個 seed 卻跑出不同結果的問題。",
+   "ref": "ray-project/ray#68319"
+  }
+ ],
+ "Rayui1225": [
+  {
+   "text": "正在修 YuniKorn k8shim 裡依賴執行順序的 cache 測試，改成等非同步事件完成再檢查。",
+   "ref": "apache/yunikorn-k8shim#1140"
+  },
+  {
+   "text": "正在把 YuniKorn 的 victim sorting 測試重構成 table-driven 的寫法。",
+   "ref": "apache/yunikorn-core#1241"
+  }
+ ],
+ "rich7420": [
+  {
+   "text": "review Comet 的 Parquet footer 快取時，發現不同 bucket 裡同路徑的檔案會互相誤用 footer，還親手重現出來。",
+   "ref": "apache/datafusion-comet#7082"
+  },
+  {
+   "text": "review Comet 的 kurtosis 聚合時，找到碰上全 NULL 檔案時結果和 Spark 不一致的邊界情況。",
+   "ref": "apache/datafusion-comet#4818"
+  },
+  {
+   "text": "為 Ozone 加上了各個 OM client 指令的延遲 metrics，排查效能問題更有依據。",
+   "ref": "apache/ozone#11738"
+  }
+ ],
+ "rjgoyln": [
+  {
+   "text": "review YuniKorn 的 revive 流程時，看出在 partition lock 之下 IsReviving 檢查根本看不到 Reviving 狀態。",
+   "ref": "apache/yunikorn-core#1230"
+  },
+  {
+   "text": "review Airflow 的 GKE 與 EKS trigger 時，發現 amazon provider 允許的相依版本太舊，實測會直接出錯，擋下一個相容性問題。",
+   "ref": "apache/airflow#75479"
+  },
+  {
+   "text": "在 Ozone 修復舊 volume quota 時，確保不會弄丟還沒 flush 的 volume 變更。",
+   "ref": "apache/ozone#11846"
+  }
+ ],
+ "Russole": [
+  {
+   "text": "在 Kafka 修好了 consumer 換成一個不匹配任何 topic 的訂閱 regex 時，不會觸發 rebalance 的問題。",
+   "ref": "apache/kafka#24113"
+  },
+  {
+   "text": "review Ozone multipart upload 的 part 重新編號時，想到滾動升級期間各個 OM 可能存下不同編號，提醒要等 finalization。",
+   "ref": "apache/ozone#11979"
+  },
+  {
+   "text": "review Ozone 的 scanner 設定時，指出關閉時可能有 scanner 停不下來，而且這可能正是測試失敗的主因。",
+   "ref": "apache/ozone#11773"
+  }
+ ],
+ "shuan1026": [
+  {
+   "text": "在 Ozone 修好了 FSO rename 到 bucket 根目錄時，會悄悄蓋掉既有項目並讓整棵子樹變成孤兒的問題。",
+   "ref": "apache/ozone#11889"
+  },
+  {
+   "text": "為 Ozone 實作了 S3 的 GetObjectRetention，讓物件的保留設定可以被查詢。",
+   "ref": "apache/ozone#12233"
+  },
+  {
+   "text": "讓 Ozone 在完成 multipart upload 時，把 part 重新編號成連續的 1 到 N。",
+   "ref": "apache/ozone#11979"
+  }
+ ],
+ "SZL741023": [
+  {
+   "text": "為 Airflow 的 DataFusionEngine 加上 get_table_schema()，並把舊的 get_schema() 標為 deprecated。",
+   "ref": "apache/airflow#73466"
+  }
+ ],
+ "TaiJuWu": [
+  {
+   "text": "review Kafka 的 logdir fallback 時，發現重構後開啟 log 失敗的 IOException 不再把目錄標成 offline。",
+   "ref": "apache/kafka#6969"
+  },
+  {
+   "text": "review Kafka share session 的 race 修正時，點出新的整合測試其實沒有覆蓋到那個 race 情境。",
+   "ref": "apache/kafka#24425"
+  },
+  {
+   "text": "在 Kafka 新增了 MirrorPartitionMetadata record type，為 mirror 功能打好地基。",
+   "ref": "apache/kafka#24261"
+  }
+ ],
+ "thc1006": [
+  {
+   "text": "review Kubernetes CronJob 的 metric 測試時，發現就算改壞 controller 測試照樣通過，並給出真正抓得到錯的寫法。",
+   "ref": "kubernetes/kubernetes#144513"
+  },
+  {
+   "text": "review YuniKorn k8shim 移除 lock 的改動時，發現 deleteForeignPod 仍然需要 ctx.lock，還附上理由和測試。",
+   "ref": "apache/yunikorn-k8shim#1173"
+  },
+  {
+   "text": "在 Kueue 讓 DRA 的 CEL request 找不到足夠裝置時，會繼續搜尋其他裝置。",
+   "ref": "kubernetes-sigs/kueue#19172"
+  }
+ ],
+ "tico88612": [
+  {
+   "text": "把 Kubernetes admission webhook 的 metrics 升級到 BETA，並 deprecate 舊的名稱。",
+   "ref": "kubernetes/kubernetes#143357"
+  },
+  {
+   "text": "review Kubernetes 的 H2CContainerProbe 升級時，指出 metric 的 StabilityLevel 和 KEP 進度無關，應該維持 ALPHA。",
+   "ref": "kubernetes/kubernetes#143899"
+  },
+  {
+   "text": "修好了 Kubernetes 的 flaky 測試 TestEventSeries，讓它只關注 testPod 所在的 namespace。",
+   "ref": "kubernetes/kubernetes#143156"
+  }
+ ],
+ "TinyMurky": [
+  {
+   "text": "為 DataFusion 的 SortMergeJoinExec 加上了 NullAwareMode。",
+   "ref": "apache/datafusion#26090"
+  },
+  {
+   "text": "在 DataFusion 修好了 SELECT DISTINCT 搭配對投影運算式 ORDER BY 時的問題。",
+   "ref": "apache/datafusion#27773"
+  }
+ ],
+ "troychiu": [
+  {
+   "text": "把 DRA Preemption 帶進 Kubernetes，成為 Alpha 功能。",
+   "ref": "kubernetes/kubernetes#143456"
+  },
+  {
+   "text": "review Kubernetes kubelet 的 DRA prepare 流程時，舉例說明 claim 名稱和 UID 都相同時也可能已被重新分配。",
+   "ref": "kubernetes/kubernetes#143139"
+  },
+  {
+   "text": "review Kubernetes DRA allocator 測試時，發現全排列會撞上測試逾時，並提出只排列相關 feature 的做法。",
+   "ref": "kubernetes/kubernetes#143996"
+  }
+ ],
+ "twpsfirmament": [
+  {
+   "text": "為 Flyte 加上了 active runs 的 OTel gauge metric 和對應的 Grafana 面板。",
+   "ref": "flyteorg/flyte#8283"
+  }
+ ],
+ "unknowntpo": [
+  {
+   "text": "在 Kafka Streams 修好了 standby 已緩衝超過上限 offset 的資料時，仍持續抓 changelog 的問題。",
+   "ref": "apache/kafka#23815"
+  },
+  {
+   "text": "在 Kafka 修好了 heartbeat 進行中且計時器已過期時出現的 busy loop。",
+   "ref": "apache/kafka#23357"
+  },
+  {
+   "text": "讓 Kafka 改從目標 partition 計算實際生效的 min ISR。",
+   "ref": "apache/kafka#23895"
+  }
+ ],
+ "viiccwen": [
+  {
+   "text": "為 Ray Data 加入了 Top-N execution 這個新功能。",
+   "ref": "ray-project/ray#66931"
+  },
+  {
+   "text": "讓 Ray Data disk shuffle 的 Flight 檔案伺服器強制使用 Ray token 驗證。",
+   "ref": "ray-project/ray#68761"
+  },
+  {
+   "text": "在 Airflow 降低了 asset 觸發 Dag run 時 scheduler 的記憶體用量。",
+   "ref": "apache/airflow#69849"
+  }
+ ],
+ "vvvdwbvvv": [
+  {
+   "text": "在 SGLang 讓 FLUX.3 可以在 AMD ROCm 的 gfx1151 上順利提供服務。",
+   "ref": "sgl-project/sglang#47756"
+  },
+  {
+   "text": "讓 SGLang diffusion 在沒有 CPU sgl-kernel ops 時，改用原生 norm 繼續運作。",
+   "ref": "sgl-project/sglang#54293"
+  },
+  {
+   "text": "調整 SGLang diffusion 在 AMD gfx1151 上不再預設使用 aiter attention。",
+   "ref": "sgl-project/sglang#54392"
+  }
+ ],
+ "win5923": [
+  {
+   "text": "在 Ray autoscaler 修好了 KubeRay worker group 的 replicas 可能被調到 minReplicas 以下的問題。",
+   "ref": "ray-project/ray#67332"
+  },
+  {
+   "text": "review KubeRay History Server 時，建議改用 bufio.Reader，避免超長的 log 行讓 Scanner 直接停住。",
+   "ref": "kuberay-project/kuberay#5483"
+  },
+  {
+   "text": "讓 Ray 開始建置並發佈 Python 3.15 版本的映像檔。",
+   "ref": "ray-project/ray#68783"
+  }
+ ],
+ "xalestar": [
+  {
+   "text": "讓 Ozone 的 ListOpenFiles 也能列出還沒完成的 multipart upload。",
+   "ref": "apache/ozone#11739"
+  },
+  {
+   "text": "把 Ozone 的 open key DB key 解析成結構化的 OpenKeyDBKey。",
+   "ref": "apache/ozone#11782"
+  }
+ ],
+ "xchwan": [
+  {
+   "text": "在 Airflow 修好了多個 Dag processor 同時新增同一個 bundle 時會 crash 的問題。",
+   "ref": "apache/airflow#77928"
+  },
+  {
+   "text": "review Airflow 的 fork deadlock 修正時，發現修法依賴 OTel SDK 的 import 順序，日後升級可能讓 deadlock 回來。",
+   "ref": "apache/airflow#77283"
+  },
+  {
+   "text": "review KubeRay 的 RayService 漸進升級修正時，在本機 kind 叢集實測，確認 bug 和修正都成立。",
+   "ref": "kuberay-project/kuberay#5567"
+  }
+ ],
+ "xoxonut": [
+  {
+   "text": "把 Kubespray CI 的 conformance smoke test 從 Sonobuoy 換成 Hydrophone。",
+   "ref": "kubernetes-sigs/kubespray#13680"
+  },
+  {
+   "text": "正在把 Kubernetes apiserver 的 request filter 與 SLI duration metrics 升級到 BETA。",
+   "ref": "kubernetes/kubernetes#144104"
+  }
+ ],
+ "YChaoWang": [
+  {
+   "text": "動手整理了 Kafka 的 LogConfig，讓設定相關的程式碼更乾淨。",
+   "ref": "apache/kafka#24132"
+  }
+ ],
+ "Yin-1022": [
+  {
+   "text": "review Ray Data 的 eager aggregation 時，指出 is_idempotent 不足以保證 projection 能安全移到 join 下方。",
+   "ref": "ray-project/ray#68944"
+  },
+  {
+   "text": "review Ray Data 的 Dataset.union 時，用公開 API 重現了可提升型別的 block 到執行階段才失敗的問題。",
+   "ref": "ray-project/ray#68402"
+  },
+  {
+   "text": "讓 Ray Data 的 metadata prefetch 執行緒出錯時，錯誤能正確傳回 executor。",
+   "ref": "ray-project/ray#68171"
+  }
+ ],
+ "yjaw": [
+  {
+   "text": "正在把 YuniKorn k8shim 預設的 pause image 更新到 3.10.2。",
+   "ref": "apache/yunikorn-k8shim#1132"
+  },
+  {
+   "text": "正在同步更新 YuniKorn Helm 範例裡的 pause image。",
+   "ref": "apache/yunikorn-release#251"
+  }
+ ]
+}
