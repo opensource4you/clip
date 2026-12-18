@@ -754,28 +754,32 @@ nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;backgro
 
 
 def kudos_html(path):
-    """A small corner card that shows one random line from kudos.json on each load.
-    kudos.json: {"<login>": [{"text": "...", "ref": "owner/repo#123"}, ...]}; text reads after the login."""
+    """A kudos card under the people table in the sidebar that shows one random line from kudos.json on each load.
+    kudos.json: {"<login>": [{"text": "...", "ref": "owner/repo#123"}, ...]}; text reads after the login.
+    Returns (card, assets): the card goes at the bottom of the sidebar (top on narrow screens), the style and script before </body>."""
     with open(path) as f:
         kudos = json.load(f)
     data = [[login, [[k["text"], k.get("ref") or ""] for k in lines if k.get("text")]]
             for login, lines in kudos.items()]
     data = [d for d in data if d[1]]
     if not data:
-        return ""
+        return "", ""
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return """<aside id="kudo" hidden><div class="kh"><b>你知道嗎？</b><span><button id="kudo-next" title="看下一則">更多優秀貢獻 →</button><button id="kudo-x" title="關閉">×</button></span></div><p id="kudo-t"></p></aside>
-<style>
-#kudo{position:fixed;right:18px;bottom:18px;z-index:50;width:300px;max-width:calc(100vw - 36px);box-sizing:border-box;padding:10px 14px 12px;
-  background:var(--panel);color:var(--fg);border:1px solid var(--line2);border-left:4px solid var(--link);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.18);font-size:13px;line-height:1.6}
-#kudo[hidden]{display:none} #kudo .kh{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:12px}
-#kudo .kh b{color:var(--link);font-weight:600} #kudo button{font:inherit;font-size:12px;background:none;border:0;color:var(--muted);cursor:pointer;padding:2px 6px}
-#kudo button:hover{color:var(--fg)} #kudo p{margin:4px 0 0} #kudo .who{font-weight:600} #kudo .kref{color:var(--muted);font-size:12px;white-space:nowrap}
-@media (max-width:700px){#kudo{right:10px;left:10px;bottom:10px;width:auto;max-width:none}}
+    card = """<section id="kudo" hidden><div class="kh"><b>你知道嗎？</b><button id="kudo-x" title="關閉">×</button></div><p id="kudo-t"></p><button id="kudo-next" title="看下一則">更多優秀貢獻 →</button></section>
+"""
+    assets = """<style>
+#kudo{flex:none;margin:14px 0 0;padding:12px 16px 10px;box-sizing:border-box;
+  background:var(--panel);color:var(--fg);border:1px solid var(--line2);border-left:4px solid var(--link);border-radius:8px;font-size:15px;line-height:1.7}
+#kudo[hidden]{display:none} #kudo .kh{display:flex;justify-content:space-between;align-items:center}
+#kudo .kh b{color:var(--link);font-size:16px;font-weight:700} #kudo button{font:inherit;font-size:13px;background:none;border:0;color:var(--muted);cursor:pointer;padding:2px 6px}
+#kudo button:hover{color:var(--fg)} #kudo p{margin:6px 0 4px} #kudo .who{font-weight:600} #kudo .kref{color:var(--muted);font-size:13px;white-space:nowrap}
+#kudo #kudo-next{padding:2px 0;color:var(--link)}
+@media (max-width:1000px){.side{display:flex;flex-direction:column} #kudo{order:-1;margin:0 0 14px}}
 </style>
 <script>
 (function(){
   var D=""" + blob + """, el=document.getElementById('kudo'), t=document.getElementById('kudo-t'), last=-1;
+  if(!el)return;
   try{if(sessionStorage.getItem('kudo.off'))return;}catch(e){}
   function esc(s){return s.replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
   function pick(){
@@ -790,6 +794,7 @@ def kudos_html(path):
 })();
 </script>
 """
+    return card, assets
 
 
 def main():
@@ -814,7 +819,7 @@ def main():
     ap.add_argument("--max-age", type=int, default=0, metavar="MIN",
                     help="reuse cached results younger than MIN minutes (0 = always fetch)")
     ap.add_argument("--kudos", metavar="FILE",
-                    help="kudos.json; show one random line from it in a corner card")
+                    help="kudos.json; show one random line from it in a card under the people table")
     args = ap.parse_args()
 
     people, repos = load_config(args.people_file, args.people, args.repo)
@@ -850,7 +855,9 @@ def main():
         nav = [tuple(n.split("=", 1)) for n in (args.nav or []) if "=" in n]
         page = render(result, repos, args.state, args.since, dispatch_target(args.dispatch), nav, args.out, args.role)
         if args.kudos:
-            page = page.replace("</body></html>", kudos_html(args.kudos) + "</body></html>")
+            card, assets = kudos_html(args.kudos)
+            page = page.replace("</aside>\n<main>", card + "</aside>\n<main>", 1)
+            page = page.replace("</body></html>", assets + "</body></html>")
         f.write(page)
     total = sum(len(v) for v in result.values())
     print(f"{total} PRs {'reviewed by' if args.role == 'reviewer' else 'from'} {len(people)} people -> {args.out}")

@@ -57,11 +57,11 @@
    "ref": "apache/kafka#24469"
   },
   {
-   "text": "正在清掉 Kafka AlterConfigsRequest 協定定義中的 mapKey 用法。",
+   "text": "清掉 Kafka AlterConfigsRequest 協定定義中的 mapKey 用法。",
    "ref": "apache/kafka#24603"
   },
   {
-   "text": "正在移除 Kafka DeleteTopicsRequest 裡已經用不到的舊版本檢查。",
+   "text": "移除 Kafka DeleteTopicsRequest 裡已經用不到的舊版本檢查。",
    "ref": "apache/kafka#24395"
   }
  ],
@@ -73,6 +73,10 @@
   {
    "text": "在 Airflow 加上檢查，擋下測試中沒有 spec 或 autospec 的新 mock。",
    "ref": "apache/airflow#77463"
+  },
+  {
+   "text": "review Airflow 的 skill 評測工具時，發現 agent 仍能用上會發佈到使用者 claude.ai 帳號的 Artifact 工具，建議改成白名單。",
+   "ref": "apache/airflow#77844"
   }
  ],
  "andyhuangdev": [
@@ -123,7 +127,7 @@
    "ref": "apache/kafka#22423"
   },
   {
-   "text": "正在修正 Kafka StreamsGroupHeartbeatRequestManager 在 UNSUBSCRIBED 或 FATAL 狀態下的等待時間。",
+   "text": "讓 Kafka StreamsGroupHeartbeatRequestManager 在 UNSUBSCRIBED 或 FATAL 狀態下不再頻繁喚醒，改成和 consumer 協定一樣無限期等待。",
    "ref": "apache/kafka#24559"
   },
   {
@@ -369,8 +373,8 @@
    "ref": "apache/airflow#75253"
   },
   {
-   "text": "review Airflow dagTags 改用 async session 時，提醒自訂 auth manager 的既有 override 會失去相容性。",
-   "ref": "apache/airflow#76925"
+   "text": "修好 Ozone OM 重啟時繞過 Ratis 重建已刪除的 S3 volume，避免各個 OM 的資料分歧。",
+   "ref": "apache/ozone#12335"
   },
   {
    "text": "在 Kueue 的 preemption 改用 heap 合併快取的候選者，讓搶占計算更有效率。",
@@ -419,6 +423,10 @@
   {
    "text": "review Kafka sticky assignor 的 PR 時，發現預設設定沒有 standby，新的 quota 檢查其實沒被測到。",
    "ref": "apache/kafka#23591"
+  },
+  {
+   "text": "把 Kafka Streams sticky 與 balanced assignor 裡串接的 comparator 換掉，讓分配 task 時的排序更快。",
+   "ref": "apache/kafka#24380"
   }
  ],
  "GNITOAHC": [
@@ -443,6 +451,10 @@
   {
    "text": "review Airflow 靜態 operator extra link 的 PR 時，發現 TS 測試仍預期舊的 SERIALIZATION_VERSION 而會失敗。",
    "ref": "apache/airflow#76627"
+  },
+  {
+   "text": "讓 Airflow TypeScript SDK 在打包 Dag 之前就抓出 task 之間的相依循環。",
+   "ref": "apache/airflow#78947"
   }
  ],
  "henry3260": [
@@ -647,6 +659,10 @@
   {
    "text": "review Kueue 釋放閒置 RayCluster 配額的改動時，提醒要清掉 on hold 標記，workload 才能重新被接納。",
    "ref": "kubernetes-sigs/kueue#18778"
+  },
+  {
+   "text": "修好 Kueue 的 preemption gate 打開後，還在處理中的 workload 沒被放回 active 佇列的問題。",
+   "ref": "kubernetes-sigs/kueue#21179"
   }
  ],
  "kevinhongzl": [
@@ -729,8 +745,8 @@
    "ref": "apache/kafka#24340"
   },
   {
-   "text": "把 Kafka 的 TransactionsBounceTest 從 Scala 改寫成 Java，讓測試的 Java 化又前進一步。",
-   "ref": "apache/kafka#23879"
+   "text": "讓 Kafka 某個 client telemetry exporter 拋錯時不再影響其他 exporter，client 的 telemetry 也不會因此被永久關掉。",
+   "ref": "apache/kafka#24641"
   }
  ],
  "machichima": [
@@ -891,8 +907,8 @@
    "ref": "ray-project/ray#68516"
   },
   {
-   "text": "review Ray Data 的 seeded random shuffle 時，親手重現了同一個 seed 卻跑出不同結果的問題。",
-   "ref": "ray-project/ray#68319"
+   "text": "review Ray Data 的 sort shuffle 時，發現 int64 key 超過 2**53 且只有部分 block 有 null 時，sort() 會默默回傳亂序的結果。",
+   "ref": "ray-project/ray#68809"
   }
  ],
  "Rayui1225": [
@@ -925,8 +941,8 @@
    "ref": "apache/yunikorn-core#1230"
   },
   {
-   "text": "review Airflow 的 GKE 與 EKS trigger 時，發現 amazon provider 允許的相依版本太舊，實測會直接出錯，擋下一個相容性問題。",
-   "ref": "apache/airflow#75479"
+   "text": "讓 Ozone 新的 OM leader 等前一任期的紀錄都套用完，才回報自己已經可以服務。",
+   "ref": "apache/ozone#12298"
   },
   {
    "text": "在 Ozone 修復舊 volume quota 時，確保不會弄丟還沒 flush 的 volume 變更。",
