@@ -7,10 +7,6 @@
   {
    "text": "讓 DataFusion Comet 在 JNI 邊界上，不論 SparkError 藏在 error chain 哪一層都找得出來。",
    "ref": "apache/datafusion-comet#4653"
-  },
-  {
-   "text": "把 DataFusion Comet 視窗函數上下界 offset 的序列化邏輯整合成一套共用。",
-   "ref": "apache/datafusion-comet#7107"
   }
  ],
  "0yukali0": [
@@ -73,10 +69,6 @@
   {
    "text": "review Airflow 稽核日誌的分頁時，發現依 owner_display_name 排序會讓 next_cursor 無限循環。",
    "ref": "apache/airflow#76932"
-  },
-  {
-   "text": "review Airflow 在 fork 跑 CI 的 AIP-120 設計時，注意到每日 flaky test 報告會被只有 gate 的 run 佔滿。",
-   "ref": "apache/airflow#74819"
   },
   {
    "text": "在 Airflow 加上檢查，擋下測試中沒有 spec 或 autospec 的新 mock。",
@@ -247,7 +239,7 @@
    "ref": "apache/yunikorn-core#1176"
   },
   {
-   "text": "正在為 YuniKorn k8shim 補上 application 完成與 app ID 重複使用的 e2e 測試。",
+   "text": "為 YuniKorn k8shim 補上 application 完成與 app ID 重複使用的 e2e 測試。",
    "ref": "apache/yunikorn-k8shim#1152"
   }
  ],
@@ -259,10 +251,6 @@
   {
    "text": "正在把 Airflow 最慢的核心 DB 測試類型拆開來跑，加快測試工作。",
    "ref": "apache/airflow#75835"
-  },
-  {
-   "text": "正在讓 Airflow 的 durable journal 在 Object Storage 寫入失敗時跳過該步驟。",
-   "ref": "apache/airflow#76824"
   }
  ],
  "cool9850311": [
@@ -287,10 +275,6 @@
   {
    "text": "修正 DataFusion 還原 aggregate key 的 projection，改成依位置而不是依名稱對應。",
    "ref": "apache/datafusion#27529"
-  },
-  {
-   "text": "修好 DataFusion 中 nvl2 的結果型別會受第一個參數影響的問題。",
-   "ref": "apache/datafusion#26498"
   }
  ],
  "cychiu8": [
@@ -321,10 +305,6 @@
   {
    "text": "把 Kafka BrokerTopicStats 的測試案例搬進 BrokerTopicMetricsTest，讓測試結構更整齊。",
    "ref": "apache/kafka#23330"
-  },
-  {
-   "text": "正在讓 Ozone S3G 處理 PUT_OBJECT_TAGGING 時不再呼叫 getS3Volume。",
-   "ref": "apache/ozone#11736"
   }
  ],
  "dybyte": [
@@ -431,17 +411,7 @@
    "ref": "kuberay-project/kuberay#5083"
   }
  ],
- "fweilun": [
-  {
-   "text": "正在為 SGLang 的 MLX 後端開發 tiled paged prefill kernel，專門處理 radix prefix 的批次。",
-   "ref": "sgl-project/sglang#48484"
-  }
- ],
  "gabriellefu": [
-  {
-   "text": "為 Kafka Streams 加上 RackAwareStandbyPicker，讓 standby task 能依 rack 分散放置。",
-   "ref": "apache/kafka#23790"
-  },
   {
    "text": "讓 Kafka admin client 在 metadata 重新整理之間改用 exponential backoff。",
    "ref": "apache/kafka#24115"
@@ -469,10 +439,6 @@
   {
    "text": "讓 Airflow 的 LLM operator 在 require_approval 時也支援多模態 prompt。",
    "ref": "apache/airflow#74388"
-  },
-  {
-   "text": "為 Airflow TS SDK 加上 label()，可以替 task 之間的連線加上標籤。",
-   "ref": "apache/airflow#74494"
   },
   {
    "text": "review Airflow 靜態 operator extra link 的 PR 時，發現 TS 測試仍預期舊的 SERIALIZATION_VERSION 而會失敗。",
@@ -517,10 +483,6 @@
   {
    "text": "review KubeRay 的 RayJob idle termination gate 時，發現 RayCluster 重建後 annotation 永遠不會被移除。",
    "ref": "kuberay-project/kuberay#5547"
-  },
-  {
-   "text": "review KubeRay 的 headFailurePolicy 時，指出 OnFailure 也該被拒絕，而且還缺對應的測試。",
-   "ref": "kuberay-project/kuberay#5416"
   }
  ],
  "HuangTing-Yao": [
@@ -538,10 +500,6 @@
   }
  ],
  "hysuuuu": [
-  {
-   "text": "正在把 KubeRay History Server 的 S3 後端遷移到 aws-sdk-go-v2。",
-   "ref": "kuberay-project/kuberay#5426"
-  },
   {
    "text": "讓 Kafka 的 SaslAuthenticatorTest 改為驗證具體的連線失敗原因。",
    "ref": "apache/kafka#23485"
@@ -682,10 +640,6 @@
   }
  ],
  "kevin85421": [
-  {
-   "text": "讓 Kueue 的 MultiKueue 支援 RayService worker autoscaling，跨叢集的 Ray 服務也能彈性擴縮。",
-   "ref": "kubernetes-sigs/kueue#16259"
-  },
   {
    "text": "讓 Ray autoscaler v2 把資源需求用不到的 pending 節點縮掉，不再白白佔著位置。",
    "ref": "ray-project/ray#67102"
@@ -901,7 +855,7 @@
  ],
  "PoiBlackTea": [
   {
-   "text": "正在修正 YuniKorn 搶占判斷的 mock 會清掉其他節點錯誤的問題，避免測試因為錯的原因而通過。",
+   "text": "修正 YuniKorn 搶占判斷的 mock 會清掉其他節點錯誤的問題，避免測試因為錯的原因而通過。",
    "ref": "apache/yunikorn-core#1211"
   },
   {
@@ -943,7 +897,7 @@
  ],
  "Rayui1225": [
   {
-   "text": "正在修 YuniKorn k8shim 裡依賴執行順序的 cache 測試，改成等非同步事件完成再檢查。",
+   "text": "修好 YuniKorn k8shim 裡依賴執行順序的 cache 測試，改成等非同步事件完成再檢查。",
    "ref": "apache/yunikorn-k8shim#1140"
   },
   {
@@ -1197,11 +1151,11 @@
  ],
  "yjaw": [
   {
-   "text": "正在把 YuniKorn k8shim 預設的 pause image 更新到 3.10.2。",
+   "text": "把 YuniKorn k8shim 預設的 pause image 更新到 3.10.2。",
    "ref": "apache/yunikorn-k8shim#1132"
   },
   {
-   "text": "正在同步更新 YuniKorn Helm 範例裡的 pause image。",
+   "text": "同步更新 YuniKorn Helm 範例裡的 pause image。",
    "ref": "apache/yunikorn-release#251"
   }
  ]
