@@ -68,7 +68,10 @@ jobs:
           job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" \
             --jq '[.jobs[] | select(.name == "e2e")] | last | .id // empty')
           [ -n "$job" ] || { echo "::error::run ${RUN_ID} 沒有 e2e job"; exit 1; }
-          gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs" > job.log
+          # 不用 gh api：log 裡有 ANSI 顏色碼，新版 gh 會拒絕輸出 (the response contains terminal escape sequences)。
+          # log 的網址會轉到另一台主機，curl 轉址時不會把 token 帶過去
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            -o job.log "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs"
           echo "::warning::run ${RUN_ID} 沒有 artifact，結果從 job log 重建（只有已經結束的測試）"
 
       - name: Build result files
