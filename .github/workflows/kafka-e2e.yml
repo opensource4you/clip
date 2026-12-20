@@ -138,6 +138,13 @@ jobs:
       # linger 讓 /run/user/<uid> 存在，rootless podman 在 systemd service 底下需要
       - name: Prepare host
         run: |
+          # 診斷用：run 50587683666、50302060415 的 runner 是在 VM 裡面被停掉的，最可能是背景的 apt 自動更新
+          # 升級套件後 needrestart 重啟了 runner 的 service (還沒證實)。GARM 那邊改成開機時先更新完再裝 runner，
+          # 這裡印出 apt 排程的狀態，再發生時可以對時間
+          echo "::group::apt 排程 (診斷用)"
+          systemctl list-timers --all --no-pager 'apt-daily*' || true
+          ls -l --time-style=long-iso /var/lib/systemd/timers/ 2>/dev/null || true
+          echo "::endgroup::"
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip podman uidmap
           u=$(id -un)
@@ -319,6 +326,8 @@ jobs:
             # run_tests.sh 看 _DUCKTAPE_OPTIONS 裡有 kafka_mode 和 native 決定模式 (容器在上一步已經用 -m native 起來了)
             _DUCKTAPE_OPTIONS+=" --globals '{\"kafka_mode\":\"native\"}'"
           fi
+          # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
+          bash ../clip/.github/scripts/kafka/runner_stop_watch.sh &
           # run_tests.sh 不看參數，只讀環境變數 TC_PATHS；job 的 env 裡 TC_PATHS 是使用者填的原始值
           # (例如只寫 TestUpgrade.xxx)，要換成解析後的路徑，不然 ducktape 會找不到測試 (run 48972963700)
           set +e

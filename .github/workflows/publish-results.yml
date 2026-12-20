@@ -50,22 +50,39 @@ jobs:
             echo "RUN_NUMBER=$(jq -r .run_number run.json)"
           } >> "$GITHUB_ENV"
 
+      # runner 被外部關掉時 (VM 被刪、runner service 被停) 測試 job 後面的步驟全部被跳過，不會有 artifact
+      # (run 50587683666)；這步失敗時 e2e 改從 job log 重建結果，見下一步
       - uses: actions/download-artifact@v7
+        id: artifact
+        continue-on-error: true
         with:
           name: ${{ env.ARTIFACT }}
           path: out
           run-id: ${{ env.RUN_ID }}
           github-token: ${{ github.token }}
 
+      # console 是即時傳回 GitHub 的，每個測試結束的那一行還在 job log 裡
+      - name: Fetch the e2e job log (no artifact)
+        if: steps.artifact.outcome == 'failure' && env.KIND == 'e2e'
+        run: |
+          job=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "e2e")] | last | .id // empty')
+          [ -n "$job" ] || { echo "::error::run ${RUN_ID} 沒有 e2e job"; exit 1; }
+          gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs" > job.log
+          echo "::warning::run ${RUN_ID} 沒有 artifact，結果從 job log 重建（只有已經結束的測試）"
+
       - name: Build result files
         run: |
           dir="$PWD/files/${KIND}/${RUN_NUMBER}"
           mkdir -p "$dir"
           if [[ "$KIND" == junit ]]; then
+            [ -f out/test-results.tgz ] || { echo "::error::run ${RUN_ID} 沒有 artifact（過期，或測試 job 被中斷）"; exit 1; }
             mkdir kafka && tar -xzf out/test-results.tgz -C kafka
             python3 clip/.github/scripts/kafka/junit_durations.py kafka "$dir"
             python3 clip/.github/scripts/kafka/junit_failures.py kafka > "$dir/failed.txt" || true
             python3 clip/.github/scripts/kafka/junit_failures.py kafka --flaky > "$dir/flaky.txt" || true
+          elif [ -f job.log ]; then
+            python3 clip/.github/scripts/kafka/ducktape_joblog.py job.log "$dir"
           else
             # artifact 裡是 kafka/results.zip（整個 results 目錄）和 e2e.log；測試根本沒跑起來時沒有 zip
             # 只解出 report.json / report.txt：整包解開（各節點的 log）會塞爆 GitHub-hosted runner 的磁碟

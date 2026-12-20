@@ -62,6 +62,13 @@ jobs:
       # VM 是乾淨的 Ubuntu cloud image，缺這幾個工具
       - name: Install tools
         run: |
+          # 診斷用：run 50587683666、50302060415 的 runner 是在 VM 裡面被停掉的，最可能是背景的 apt 自動更新
+          # 升級套件後 needrestart 重啟了 runner 的 service (還沒證實)。GARM 那邊改成開機時先更新完再裝 runner，
+          # 這裡印出 apt 排程的狀態，再發生時可以對時間
+          echo "::group::apt 排程 (診斷用)"
+          systemctl list-timers --all --no-pager 'apt-daily*' || true
+          ls -l --time-style=long-iso /var/lib/systemd/timers/ 2>/dev/null || true
+          echo "::endgroup::"
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip
 
@@ -127,6 +134,8 @@ jobs:
           # Kafka 預設會跳過 @Flaky 的測試；帶這個屬性則改成「只跑」@Flaky 的測試
           EXTRA=""
           [[ "$FLAKY" == "true" ]] && EXTRA="-Pkafka.test.run.flaky=true"
+          # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
+          bash clip/.github/scripts/kafka/runner_stop_watch.sh &
           set -f
           read -ra tasks <<< "$TASKS"
           read -ra extra <<< "$EXTRA"

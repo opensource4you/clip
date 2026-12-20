@@ -16,3 +16,5 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | `e2e_progress.py` | 整理 kafka-e2e 的 console：`build` 把 ducker image 的每個 Dockerfile STEP 收成 group；`test` 每個測試結束印一行 `[done/total] 結果 test (耗時)`，失敗的附錯誤，很久沒進度時印還在跑的測試。只讀 stdin，完整輸出照樣寫進 `e2e.log` |
 | `junit_durations.py` | 讀 JUnit XML，輸出各 class 和 method 的耗時（CSV），`publish-results` 用 |
 | `ducktape_durations.py` | 讀 ducktape `report.json`，輸出每個測試的狀態和耗時（CSV），`publish-results` 用 |
+| `ducktape_joblog.py` | 沒有 artifact 時（runner 被外部關掉，後面的步驟全部被跳過）從 kafka-e2e 的 job log 重建 `summary.md` 和 `tests.csv`，`publish-results` 用 |
+| `runner_stop_watch.sh` | 診斷用：runner 的 systemd service 在測試中途被停掉或重啟時，把當下的 systemd job、journal 和 apt 紀錄印到 console（VM 之後就被刪掉，事後查不到）；kafka-e2e 和 kafka-junit 的 Run tests 放背景跑 |
