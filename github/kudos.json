@@ -985,10 +985,6 @@
  ],
  "TaiJuWu": [
   {
-   "text": "review Kafka 的 logdir fallback 時，發現重構後開啟 log 失敗的 IOException 不再把目錄標成 offline。",
-   "ref": "apache/kafka#6969"
-  },
-  {
    "text": "review Kafka share session 的 race 修正時，點出新的整合測試其實沒有覆蓋到那個 race 情境。",
    "ref": "apache/kafka#24425"
   },
