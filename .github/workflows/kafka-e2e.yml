@@ -328,6 +328,8 @@ jobs:
           fi
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash ../clip/.github/scripts/kafka/runner_stop_watch.sh &
+          # 診斷：每 10 秒記一次 kernel 鄰居表 (ARP) 的用量，看同時起很多測試時是不是把表撐滿 (step 結束時它自己會結束)
+          bash ../clip/.github/scripts/kafka/neigh_table_watch.sh watch ../neigh-table.tsv &
           # run_tests.sh 不看參數，只讀環境變數 TC_PATHS；job 的 env 裡 TC_PATHS 是使用者填的原始值
           # (例如只寫 TestUpgrade.xxx)，要換成解析後的路徑，不然 ducktape 會找不到測試 (run 48972963700)
           set +e
@@ -337,6 +339,12 @@ jobs:
           set -e
           [ "${status[2]}" -eq 0 ] || echo "::warning::e2e_progress.py 結束碼 ${status[2]}，console 可能不完整，完整輸出在 artifact 的 e2e.log"
           exit "${status[0]}"
+
+      # 診斷：GCP 128 核上 upgrade_test 有一批測試的 client 連不上 broker，懷疑是容器太多把 kernel 的鄰居表 (ARP) 撐滿
+      # (還沒證實)。VM 跑完就刪，所以當場印出最高用量、table_fulls 和 dmesg 的 overflow 訊息；只看，不改任何設定
+      - name: Neighbour table
+        if: always()
+        run: bash clip/.github/scripts/kafka/neigh_table_watch.sh report neigh-table.tsv || true
 
       - name: Summary
         if: always()
@@ -362,6 +370,8 @@ jobs:
               *) result="${{ steps.tests.outcome }}" ;;
             esac
             echo "- result: **${result}**"
+            # 診斷：鄰居表有沒有滿過，細節在 Neighbour table 步驟
+            bash ../clip/.github/scripts/kafka/neigh_table_watch.sh summary ../neigh-table.tsv || true
             echo
             # 統計和失敗/flaky 的測試；完整報告在 artifact
             python3 ../clip/.github/scripts/kafka/ducktape_summary.py results ../e2e.log
@@ -390,6 +400,7 @@ jobs:
             kafka/results/*/report.txt
             kafka/results.zip
             e2e.log
+            neigh-table.tsv
           if-no-files-found: ignore
           retention-days: 14
           # 大部分是已經壓過的 results.zip，再壓一次只是浪費時間
@@ -417,7 +428,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf kafka/results kafka/results.zip kafka/failed-results.zip kafka/failed-dirs.txt e2e.log
+          rm -rf kafka/results kafka/results.zip kafka/failed-results.zip kafka/failed-dirs.txt e2e.log neigh-table.tsv
           # 只刪 7 天沒用過的 ducker-ak image。最近用過的連同中間層都留著，下次 build 才吃得到快取。
           # 不能用 podman images --filter until：吃快取的 image 建立時間不會更新，天天在用的也會被刪
           used="$HOME/.cache/kafka-e2e/ducker-images"

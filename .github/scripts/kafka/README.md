@@ -19,3 +19,4 @@ GitHub Actions 用的腳本（`.github/workflows/kafka-*.yml`、`publish-results
 | `ducktape_durations.py` | 讀 ducktape `report.json`，輸出每個測試的狀態和耗時（CSV），`publish-results` 用 |
 | `ducktape_joblog.py` | 沒有 artifact 時（runner 被外部關掉，後面的步驟全部被跳過）從 kafka-e2e 的 job log 重建 `summary.md` 和 `tests.csv`，`publish-results` 用 |
 | `runner_stop_watch.sh` | 診斷用：runner 的 systemd service 在測試中途被停掉或重啟時，把當下的 systemd job、journal 和 apt 紀錄印到 console（VM 之後就被刪掉，事後查不到）；kafka-e2e 和 kafka-junit 的 Run tests 放背景跑 |
+| `neigh_table_watch.sh` | 診斷用：記錄 kernel 鄰居表 (ARP / NDP) 的用量，確認是不是容器太多把表撐滿 (`gc_thresh3`)：`watch` 在 kafka-e2e 的 Run tests 放背景每 10 秒取樣，`report` 印最高用量、`table_fulls` 和 dmesg 的 overflow 訊息，`summary` 印一行給 `GITHUB_STEP_SUMMARY`。只看不改設定 |
