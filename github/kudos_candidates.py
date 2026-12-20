@@ -48,16 +48,30 @@ def day(ts):
     return (ts or "")[:10]
 
 
+def opened_day(data):
+    """PR 是哪天開的。只被 review 過的 PR 快取裡常沒有 detail，就拿最早的一筆 review、留言或 commit 的日期代替。"""
+    d = data.get("detail") or {}
+    if d.get("created_at"):
+        return day(d["created_at"])
+    stamps = [r.get("submitted_at") for r in data.get("reviews") or []]
+    stamps += [c.get("created_at") for c in (data.get("review_comments") or []) + (data.get("issue_comments") or [])]
+    stamps += [((c.get("commit") or {}).get("author") or {}).get("date") for c in data.get("commits") or []]
+    stamps = [x for x in stamps if x]
+    return day(min(stamps)) if stamps else ""
+
+
 def clip(s, n):
     s = re.sub(r"\s+", " ", re.sub(r"<!--.*?-->", "", s or "", flags=re.S)).strip()
     return s if len(s) <= n else s[:n] + "…"
 
 
-def collect(cache_dir, users, since, until):
+def collect(cache_dir, users, since, until, old_before=""):
     """回傳 {login: {ref: {"authored": {...} 或 None, "reviews": [...]}}}。
     authored：自己開的 PR，在窗內 merged、在窗內開而還開著，或在窗內關掉的。
     關掉但沒 merge 的標成 closed：YuniKorn 這類由 committer 直接 commit 的 repo 常是這樣，寫之前確認有沒有進 default branch。
-    reviews：在窗內對別人的 PR 送出的 review 與 inline 留言（自己的 PR 不算）。"""
+    reviews：在窗內對別人的 PR 送出的 review 與 inline 留言（自己的 PR 不算）。
+    在 old_before 之前就開的 PR 上的 review 不收：那是在舊 PR 上追問（例如 2019 年 merge 的 PR），
+    不是 review 正在進行的貢獻，寫成稱讚句會連到一個看起來和他無關的舊 PR。"""
     users_l = {u.lower(): u for u in users}
     out = {}
     files = glob.glob(os.path.join(cache_dir, "pr", "*.json"))
@@ -73,6 +87,7 @@ def collect(cache_dir, users, since, until):
         d = data.get("detail") or {}
         author = login(d)
         title = d.get("title") or ""
+        opened = opened_day(data)
         if author.lower() in users_l:
             merged, created, closed = day(d.get("merged_at")), day(d.get("created_at")), day(d.get("closed_at"))
             state = "merged" if merged else "open" if d.get("state") == "open" else "closed"
@@ -85,6 +100,8 @@ def collect(cache_dir, users, since, until):
                 for r in data.get("reviews") or []]
         acts += [(login(c), day(c.get("created_at")), "INLINE", (c.get("path") or "") + ": " + (c.get("body") or ""))
                  for c in data.get("review_comments") or []]
+        if old_before and opened and opened < old_before:
+            acts = []
         for who, when, state, body in acts:
             u = users_l.get(who.lower())
             if not u or BOTS.search(who) or (author and who.lower() == author.lower()):
@@ -93,6 +110,7 @@ def collect(cache_dir, users, since, until):
                 continue
             e = out.setdefault(u, {}).setdefault(ref, {"title": title, "reviews": []})
             e.setdefault("pr_author", author)
+            e.setdefault("opened", opened)
             e["reviews"].append({"date": when, "state": state, "body": clip(body, 400)})
     return out
 
@@ -106,6 +124,8 @@ def main():
     ap.add_argument("--kudos", default=os.path.join(HERE, "kudos.json"))
     ap.add_argument("--days", type=int, default=60, help="時間窗長度，預設 60 天")
     ap.add_argument("--until", default=today, help="時間窗最後一天（YYYY-MM-DD），預設今天（UTC）")
+    ap.add_argument("--old-pr-days", type=int, default=365,
+                    help="窗開始前超過這麼多天就開的 PR，上面的 review 不算素材（預設 365；0 表示不過濾）")
     ap.add_argument("--out", help="markdown 寫到這個檔，預設 stdout")
     ap.add_argument("--prune", action="store_true", help="把連到窗外（或快取裡找不到）的句子從 kudos.json 拿掉")
     args = ap.parse_args()
@@ -120,7 +140,9 @@ def main():
         with open(args.kudos) as f:
             kudos = json.load(f)
 
-    found = collect(args.cache_dir, users, since, until)
+    old_before = (datetime.strptime(since, "%Y-%m-%d") - timedelta(days=args.old_pr_days)).strftime("%Y-%m-%d") \
+        if args.old_pr_days > 0 else ""
+    found = collect(args.cache_dir, users, since, until, old_before)
     newest = max((r["date"] for refs in found.values() for e in refs.values()
                   for r in ([e["authored"]] if e.get("authored") else []) + e["reviews"]), default="")
 
@@ -156,7 +178,7 @@ def main():
                 if a["body"]:
                     lines.append(f"  - 描述：{a['body']}")
             if e["reviews"]:
-                lines.append(f"- review {ref}{mark}（作者 {e.get('pr_author') or '?'}）{e['title']}")
+                lines.append(f"- review {ref}{mark}（作者 {e.get('pr_author') or '?'}，{e.get('opened') or '?'} 開的）{e['title']}")
                 for r in sorted(e["reviews"], key=lambda r: r["date"])[:6]:
                     if r["body"] or r["state"] != "COMMENTED":
                         lines.append(f"  - {r['date']} {r['state']}: {r['body']}")
