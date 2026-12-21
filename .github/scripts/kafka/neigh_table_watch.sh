@@ -8,8 +8,9 @@
 #   bash neigh_table_watch.sh summary <tsv>   印一行 markdown 給 GITHUB_STEP_SUMMARY
 #
 # 為什麼需要：GCP 128 核的 VM 上 upgrade_test 同一秒起二十幾個測試 (約 190 個容器)，有一批測試的 client
-# 連 broker 逾時，broker 那邊卻完全沒看到連線。懷疑是鄰居表滿了 (gc_thresh3 預設 1024)，
-# 新的連線對象放不進去，封包直接被丟掉 (還沒證實)。VM 跑完就被刪掉，證據要當場印出來。
+# 連 broker 逾時，broker 那邊卻完全沒看到連線。原因是鄰居表滿了 (gc_thresh3 預設 1024)，
+# 新的連線對象放不進去，封包直接被丟掉：run 50663772199 的 table_fulls 在測試期間從 0 變成 874。
+# 上限在 kafka-e2e 的 Prepare host 調高，這支腳本留著看調高之後夠不夠用。VM 跑完就被刪掉，數字要當場印出來。
 #
 # 這張表是整台機器共用的，不分 network namespace：容器裡的紀錄也算在同一個 entries 裡，上限 gc_thresh 也只有一份
 # (在 6.18 的 kernel 上試過：另一個 netns 裡加 60 筆，主機的 entries 就多 60；netns 裡沒有 gc_thresh 可以設)。

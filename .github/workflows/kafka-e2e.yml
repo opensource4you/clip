@@ -147,6 +147,14 @@ jobs:
           echo "::endgroup::"
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip podman uidmap
+          # kernel 的鄰居表 (ARP / NDP) 整台機器共用一張，容器裡的紀錄也算在內，預設上限 gc_thresh3 只有 1024。
+          # GCP 128 核一次起 192 個容器、同一秒跑二十幾個測試時表會滿 (run 50663772199：table_fulls 874 次)，
+          # 新的連線對象放不進去，client 連 broker 就逾時。192 個容器互相都記住大約是 3.7 萬筆，上限給 65536
+          sudo sysctl -w net.ipv4.neigh.default.gc_thresh1=16384 net.ipv4.neigh.default.gc_thresh2=32768 \
+            net.ipv4.neigh.default.gc_thresh3=65536 || echo "::warning::調不了 IPv4 鄰居表的上限 (gc_thresh)"
+          # IPv6 的表在同一次 run 最高用到 516 / 1024，一起調；沒有 IPv6 的機器沒有這幾個 key，-e 略過
+          sudo sysctl -e -w net.ipv6.neigh.default.gc_thresh1=16384 net.ipv6.neigh.default.gc_thresh2=32768 \
+            net.ipv6.neigh.default.gc_thresh3=65536 || true
           u=$(id -un)
           grep -q "^$u:" /etc/subuid || sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$u"
           sudo loginctl enable-linger "$(id -un)"
@@ -340,8 +348,9 @@ jobs:
           [ "${status[2]}" -eq 0 ] || echo "::warning::e2e_progress.py 結束碼 ${status[2]}，console 可能不完整，完整輸出在 artifact 的 e2e.log"
           exit "${status[0]}"
 
-      # 診斷：GCP 128 核上 upgrade_test 有一批測試的 client 連不上 broker，懷疑是容器太多把 kernel 的鄰居表 (ARP) 撐滿
-      # (還沒證實)。VM 跑完就刪，所以當場印出最高用量、table_fulls 和 dmesg 的 overflow 訊息；只看，不改任何設定
+      # 診斷：GCP 128 核上 upgrade_test 有一批測試的 client 連不上 broker，原因是容器太多把 kernel 的鄰居表 (ARP) 撐滿
+      # (run 50663772199)，上限已經在 Prepare host 調高。VM 跑完就刪，所以當場印出最高用量、table_fulls 和
+      # dmesg 的 overflow 訊息，確認調高之後夠不夠用；這一步只看，不改任何設定
       - name: Neighbour table
         if: always()
         run: bash clip/.github/scripts/kafka/neigh_table_watch.sh report neigh-table.tsv || true
