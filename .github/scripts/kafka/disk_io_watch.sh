@@ -15,8 +15,8 @@
 # 時間軸，對照 broker 的 log 和 job log 的時間 (都是 UTC) 就能確認。ducktape 的 test_log 時間比 UTC 慢 8 小時
 # (run 50848270590：test_log 08:59、broker log 16:59)，對照時要換算。VM 跑完就被刪掉，數字要當場印出來。
 #
-# 也記容器儲存 (podman 的 GraphRoot) 最多用了多少空間：打算把它改放 tmpfs (容器裡的寫入就不會出現在任何一顆碟上)，
-# 要先知道 tmpfs 給多大才夠。
+# 也記容器儲存 (podman 的 GraphRoot) 最多用了多少空間：它放在 tmpfs 時 (見 kafka-e2e 的 Prepare host)，
+# 容器裡的寫入不會出現在任何一顆碟上，要看 tmpfs 的大小夠不夠。
 #
 # tsv 每列: <時間>\t<裝置>\t<reads>\t<writes>\t<讀的 ms>\t<寫的 ms>\t<寫的 sector>\t<io_ticks ms>\t<flushes>\t<flush 的 ms>
 #   裝置是 "psi" 的那列放 /proc/pressure/io 的 some total 和 full total (微秒)，其他欄是 0。

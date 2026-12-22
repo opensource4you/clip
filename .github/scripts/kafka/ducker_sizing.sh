@@ -49,6 +49,10 @@ if [ -f /proc/meminfo ]; then
 else
     avail_mb=$(( $(sysctl -n hw.memsize) / 1024 / 1024 ))
 fi
+# 容器儲存放在 tmpfs 時 (kafka-e2e 的 Prepare host 設 CONTAINER_STORAGE_TMPFS_GB)，那一塊記憶體之後會被容器的檔案用掉，
+# 現在還是空的所以算在可用裡，要先扣掉
+tmpfs_mb=$(( ${CONTAINER_STORAGE_TMPFS_GB:-0} * 1024 ))
+avail_mb=$(( avail_mb - tmpfs_mb ))
 by_mem=$(( (avail_mb - RESERVED_MB) / MB_PER_CONTAINER ))
 by_cpu=$(( cpus * CONTAINERS_PER_2CPUS / 2 ))
 
@@ -87,7 +91,7 @@ fi
 
 {
     echo "🧮 容器數 ${containers}${note}"
-    echo "   記憶體: (可用 ${avail_mb}MB - 預留 ${RESERVED_MB}MB) / ${MB_PER_CONTAINER}MB = ${by_mem}"
+    echo "   記憶體: (可用 ${avail_mb}MB - 預留 ${RESERVED_MB}MB) / ${MB_PER_CONTAINER}MB = ${by_mem}$([ "$tmpfs_mb" -gt 0 ] && echo "，可用已扣掉容器儲存的 tmpfs ${tmpfs_mb}MB")"
     echo "   CPU: ${cpus} 核心 x ${CONTAINERS_PER_2CPUS} / 2 = ${by_cpu}"
     echo "   max-parallel ${parallel} (${pnote})"
     echo "   每個容器的記憶體上限 ${memory} (${mnote})"

@@ -160,7 +160,43 @@ jobs:
           sudo loginctl enable-linger "$(id -un)"
           for _ in $(seq 30); do [ -d "/run/user/$(id -u)" ] && break; sleep 1; done
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          # 容器儲存 (rootless podman 的 GraphRoot) 放到 tmpfs。ducker 容器裡的 /mnt (Kafka 的 log、metadata、checkpoint)
+          # 是容器的 overlay 上層，原本都寫在同一顆根碟上。GCP 128 核的 run 50880714389 在一大批重 IO 的測試同時跑時
+          # (50 個 benchmark_test，或 run 50848270590 的 10 個 replica_scale_test)，寫入卡在約 430 MB/s、w_await 到 19 ms、
+          # PSI full 到 30%，broker 建 partition 要 0.3 到 1 秒，有測試等 broker 啟動或等 metadata 逾時。
+          # run 51051412905 量到整套跑下來 GraphRoot 最多 25.6 GB (每 60 秒 du 一次，短暫的高峰可能沒量到)，
+          # 所以給 128GB，留約 5 倍餘裕。記憶體夠多的機器 (每核心至少 3GB、總共至少 128GB，例如 n2d-standard-128 的 512GB) 才放，
+          # 大小不超過 記憶體 - 容器估的用量 (每核心 1.5 個 x 1GB) - 16GB；ducker_sizing.sh 會把它從可用記憶體扣掉。
+          # 注意：tmpfs 的頁面算在寫它的容器的 cgroup 記憶體裡 (DUCKER_RUN_MEMORY)，容器的檔案太大會被 OOM kill。
+          # VM 跑完就刪，image 快取本來就不會留到下一次，放在 tmpfs 沒有損失
+          graph="$HOME/.local/share/containers/storage"
+          mem_gb=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 / 1024 ))
+          cpus=$(nproc)
+          tmpfs_gb=0
+          if [ "$mem_gb" -ge 128 ] && [ "$mem_gb" -ge $(( cpus * 3 )) ]; then
+            tmpfs_gb=128
+            rest=$(( mem_gb - cpus * 3 / 2 - 16 ))
+            [ "$rest" -lt "$tmpfs_gb" ] && tmpfs_gb=$rest
+          fi
+          if [ "$tmpfs_gb" -ge 32 ]; then
+            mkdir -p "$graph"
+            sudo mount -t tmpfs -o "size=${tmpfs_gb}g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$graph"
+            echo "容器儲存放在 tmpfs：${tmpfs_gb}GB (記憶體 ${mem_gb}GB、${cpus} 核心)"
+          else
+            tmpfs_gb=0
+            echo "容器儲存留在磁碟上 (記憶體 ${mem_gb}GB、${cpus} 核心，不夠放 tmpfs)"
+          fi
           podman info --format 'podman {{.Version.Version}}, rootless={{.Host.Security.Rootless}}, cgroup={{.Host.CgroupsVersion}}, storage={{.Store.GraphDriverName}} on {{.Store.GraphRoot}}'
+          if [ "$tmpfs_gb" -gt 0 ] && [ "$(podman info --format '{{.Store.GraphDriverName}}')" != overlay ]; then
+            # rootless overlay 在 tmpfs 上要 kernel 支援 tmpfs 的 user xattr (6.6 以後)。退回 vfs 會每層整份複製，
+            # 比放在磁碟上還慢，所以改回磁碟
+            echo "::warning::tmpfs 上的容器儲存不是 overlay，改回放在磁碟上"
+            podman system reset -f || true
+            sudo umount "$graph"
+            tmpfs_gb=0
+            podman info --format 'storage={{.Store.GraphDriverName}} on {{.Store.GraphRoot}}'
+          fi
+          echo "CONTAINER_STORAGE_TMPFS_GB=$tmpfs_gb" >> "$GITHUB_ENV"
           # disk_io_watch.sh 用來記容器儲存用了多少空間
           echo "DISK_IO_GRAPHROOT=$(podman info --format '{{.Store.GraphRoot}}')" >> "$GITHUB_ENV"
 
@@ -361,8 +397,8 @@ jobs:
         run: bash clip/.github/scripts/kafka/neigh_table_watch.sh report neigh-table.tsv || true
 
       # 診斷：GCP 128 核的 run 50848270590 有兩個測試失敗，都是 broker 建 / 刪 partition 太慢 (每個 0.3 到 1 秒)；
-      # run 50880714389 用這一步確認是很多重 IO 的測試同時跑時根碟卡住。打算把容器儲存改放 tmpfs，
-      # 先記容器儲存 (GraphRoot) 最多用多少空間，決定 tmpfs 要給多大。VM 跑完就刪，所以當場印出磁碟資訊、容器儲存用量和最忙的時段，
+      # run 50880714389 用這一步確認是很多重 IO 的測試同時跑時根碟卡住，之後容器儲存改放 tmpfs (Prepare host)。
+      # 留著看 IO 壓力和 tmpfs 用量。VM 跑完就刪，所以當場印出磁碟資訊、容器儲存用量和最忙的時段，
       # 對照 broker log 和 job log 的時間 (都是 UTC)；這一步只看，不改任何設定
       - name: Disk IO
         if: always()
