@@ -55,6 +55,7 @@ people.json 格式（每個人都查全部 repo）：
   review ≈ 重要貢獻 > 一般貢獻；出題被接走一個約等於半個實質 review
 一個 PR 先算「重要性」分數（有沒有 production code、討論多深、改動多大），達 IMPORTANT_PR_MIN 的全額計入，
 未達的打折；沒 merge 的 PR 先算 1/4，被關掉的不計。
+本人開的 PR 算在哪個區間：已 merge 的看 merge 日期，還沒 merge 的看開 PR 的日期（見 own_pr_date）。
 Review 分只把「實質意見」當成有在認真 review 的證據：非 nit 的行內留言，或 40 字以上的結論。短留言和只挑格式的
 nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度分打折，而且不觸發 request changes、首評、帶非 committer 的加分。
 整個 PR 都沒有實質意見的 approve（純蓋章）只拿 approve_only 的一點分，不拿 approved_merged。
@@ -659,6 +660,12 @@ def list_commits(repo, since, until):
 def in_range(ts, since, until):
     d = (ts or "")[:10]
     return bool(d) and (not since or d >= since) and (not until or d <= until)
+
+
+def own_pr_date(pr):
+    """本人開的 PR 用哪個日期決定算不算這個區間的分：已 merge 的看 merge 日期，其他（還開著、已關閉）看開 PR 的日期。
+    只看開 PR 的日期的話，做比較久、跨區間才 merge 的 PR 會整個漏掉。"""
+    return pr["merged_at"] or pr["created_at"]
 
 
 def classify(path):
@@ -1349,7 +1356,7 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
                         "pr_merged": pr["merged_at"], "pr_state": pr["state"]}
             if backport:
                 out[author] = (mine, None, None, "own", own_meta)
-            elif not in_range(pr["created_at"], since, until):
+            elif not in_range(own_pr_date(pr), since, until):
                 out[author] = (mine, None, None, None, own_meta)
             else:
                 detail = cache.get("detail", lambda: get(f"{API}/repos/{repo}/pulls/{num}")[0])
