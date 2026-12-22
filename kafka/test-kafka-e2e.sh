@@ -50,7 +50,7 @@ usage() {
     echo ""
     echo "把專案目錄複製到工作目錄後跑 ducktape 系統測試，本機目錄在跑的期間可以繼續改。"
     echo "只跑一次時失敗的測試會用 --deflake ${DEFLAKE} 重跑；帶 -r 是壓力測試，用 --repeat 重複跑，不 deflake，第一個失敗就停。"
-    echo "結果 (results/)、log、摘要 (summary.md) 和打包檔 (e2e-bundle.tar.gz) 都存在 log 根目錄下以啟動時間命名的目錄。"
+    echo "結果 (results/)、log、摘要 (summary.md) 和打包檔 (e2e-bundle.zip) 都存在 log 根目錄下以啟動時間命名的目錄。"
     echo "打包檔預設只放 WARN / ERROR / FATAL 的 log (digest/)，完整的 DEBUG log 留在 results/；要整包請加 --full-bundle。"
     echo ""
     echo "選項:"
@@ -254,7 +254,18 @@ collect() {
             parts+=(results)
         fi
     fi
-    tar -C "$LOG_DIR" -czf "$LOG_DIR/e2e-bundle.tar.gz" "${parts[@]}" 2>/dev/null
+    # 用 zip 而不是 tar.gz，有些上傳功能只收 zip。讀不到的檔案跳過，其他照樣打包
+    (cd "$LOG_DIR" && python3 -I - e2e-bundle.zip "${parts[@]}" 9>&-) <<'PY' 2>/dev/null
+import os, sys, zipfile
+
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+    for part in sys.argv[2:]:
+        files = [part] if os.path.isfile(part) else [
+            os.path.join(root, name) for root, _, names in os.walk(part) for name in names]
+        for path in files:
+            if os.path.isfile(path) and os.access(path, os.R_OK):
+                z.write(path)
+PY
 }
 
 # 放到獨立的 session 跑：中斷時使用者多按幾次 Ctrl+C 也打不斷它，不會只關掉一半的容器
@@ -366,5 +377,5 @@ else
 fi
 echo "📝 log: $LOG_FILE"
 [ -d "$LOG_DIR/results" ] && echo "📊 結果: $LOG_DIR/results"
-echo "📦 打包: $LOG_DIR/e2e-bundle.tar.gz ($(du -h "$LOG_DIR/e2e-bundle.tar.gz" 2>/dev/null | cut -f1))"
+echo "📦 打包: $LOG_DIR/e2e-bundle.zip ($(du -h "$LOG_DIR/e2e-bundle.zip" 2>/dev/null | cut -f1))"
 exit "$code"
