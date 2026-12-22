@@ -12,10 +12,16 @@
 # 刪 topic 時 broker 的 metadata 落後 controller 8 秒。建 partition 要寫 partition.metadata、
 # checkpoint 檔並 fsync，所有 ducker 容器的 /mnt 又都在 runner 的同一顆根碟上 (rootless podman 的 overlay)，
 # 推測是一百多個容器同時 fsync 互相排隊，或是碟的 IOPS 上限太低 (GCP 的 PD 照容量算上限)。這支腳本記下
-# 時間軸，對照測試 log 的時間 (都是 UTC) 就能確認。VM 跑完就被刪掉，數字要當場印出來。
+# 時間軸，對照 broker 的 log 和 job log 的時間 (都是 UTC) 就能確認。ducktape 的 test_log 時間比 UTC 慢 8 小時
+# (run 50848270590：test_log 08:59、broker log 16:59)，對照時要換算。VM 跑完就被刪掉，數字要當場印出來。
+#
+# 也記容器儲存 (podman 的 GraphRoot) 最多用了多少空間：打算把它改放 tmpfs (容器裡的寫入就不會出現在任何一顆碟上)，
+# 要先知道 tmpfs 給多大才夠。
 #
 # tsv 每列: <時間>\t<裝置>\t<reads>\t<writes>\t<讀的 ms>\t<寫的 ms>\t<寫的 sector>\t<io_ticks ms>\t<flushes>\t<flush 的 ms>
 #   裝置是 "psi" 的那列放 /proc/pressure/io 的 some total 和 full total (微秒)，其他欄是 0。
+#   裝置是 "space" 的那列放 GraphRoot 用掉的 KB (du) 和它所在檔案系統的大小，其他欄是 0
+#   (環境變數 DISK_IO_GRAPHROOT 有設才記，每 60 秒一次)。
 #   都是開機以來的累計值，report 用相鄰兩次取樣的差算每段的 util / await。
 # 只記整顆碟 (/sys/block 裡有 device 的)，partition、loop、ram、dm 不記
 set -u
@@ -49,6 +55,21 @@ sample() {
     fi
 }
 
+# GraphRoot 用了多少：用 du 而不是 df，因為同一個檔案系統上還有 kafka 的 build 和 results。
+# du 要走過整棵目錄，所以只在 watch 裡每 60 秒做一次，用 ionice 最低優先權，不跟測試搶 IO
+space_sample() {
+    [ -n "${DISK_IO_GRAPHROOT:-}" ] && [ -d "$DISK_IO_GRAPHROOT" ] || return 0
+    local now used total
+    now=$(date -u +%FT%TZ)
+    # rootless podman 的容器檔案屬於 subuid，用 podman unshare 進到同一個 user namespace 才讀得到全部；
+    # -x 不進其他檔案系統，所以不會把容器掛起來的 overlay (merged) 再算一次
+    local pre=()
+    [ "${CONTAINER_RUNTIME:-podman}" = podman ] && command -v podman > /dev/null && pre=(podman unshare)
+    used=$(ionice -c3 nice -n 19 "${pre[@]}" du -sxk "$DISK_IO_GRAPHROOT" 2>/dev/null | awk '{ print $1 }')
+    total=$(df -Pk "$DISK_IO_GRAPHROOT" 2>/dev/null | awk 'NR == 2 { print $2 }')
+    [ -n "$used" ] && printf '%s\tspace\t%s\t%s\t0\t0\t0\t0\t0\t0\n' "$now" "$used" "${total:-0}"
+}
+
 # 每顆碟、每段取樣間隔的數字，一列一段:
 #   "<裝置> <段結束的時間> <util %> <r/s> <w/s> <寫 MB/s> <w_await ms> <flush/s> <flush_await ms>"
 # psi 那列是: "psi <時間> <some %> <full %>" (這段時間裡有 / 全部 task 卡在 IO 上的比例)
@@ -56,6 +77,7 @@ intervals() {
     { [ -r "$tsv" ] && cat "$tsv"; sample; } | awk -F'\t' '
         {
             d = $2
+            if (d == "space") next
             if (d in t0) {
                 sec = 0
                 # 時間格式 2026-12-21T09:01:28Z，只用到秒，同一天以外的跨日在這裡不會發生 (一次 run 頂多幾小時)
@@ -105,6 +127,8 @@ case "$cmd" in
         parent=$PPID
         : > "$tsv"
         sample >> "$tsv"
+        space_sample >> "$tsv"
+        n=0
         echo "磁碟 IO (診斷)：記錄 $(disks | tr '\n' ' ')和 /proc/pressure/io，每 ${interval} 秒取樣一次"
         warned=''
         while kill -0 "$parent" 2>/dev/null; do
@@ -113,6 +137,8 @@ case "$cmd" in
                 sleep 1
             done
             sample >> "$tsv"
+            n=$((n + 1))
+            [ $((n % 6)) -eq 0 ] && space_sample >> "$tsv"
             # 第一次有碟忙到 95% 以上就在 console 標一下時間
             if [ -z "$warned" ]; then
                 hot=$(intervals 2>/dev/null | awk '$1 != "psi" && $3 >= 95 { print $1 " util " $3 "%、w_await " $7 "ms (" $2 ")"; exit }')
@@ -154,6 +180,9 @@ case "$cmd" in
                 if (!n) { print "IO 壓力: 讀不到 /proc/pressure/io"; exit }
                 printf "IO 壓力 (PSI): some 最高 %.1f%% (%s)，full 最高 %.1f%% (%s)，full >= 10%% 的有 %d 段\n", s, st, f, ft, hi
             }' "${RUNNER_TEMP:-/tmp}/disk_io_watch_iv.txt"
+        awk -F'\t' '
+            $2 == "space" { n++; if ($3 + 0 > u) { u = $3 + 0; at = $1 } total = $4 }
+            END { if (n) printf "容器儲存 (GraphRoot) 最多用了 %.1f GB (%s)，所在的檔案系統 %.1f GB\n", u / 1048576, at, total / 1048576 }' "$tsv"
         echo "最忙的 10 段 (util、w_await 由高到低)："
         awk '$1 != "psi"' "${RUNNER_TEMP:-/tmp}/disk_io_watch_iv.txt" | sort -k3,3nr -k7,7nr | head -n 10 \
             | awk '{ printf "  %s %s util %s%% r/s %s w/s %s %sMB/s w_await %sms flush/s %s flush_await %sms\n", $2, $1, $3, $4, $5, $6, $7, $8, $9 }'
@@ -168,7 +197,8 @@ case "$cmd" in
                 for (d in u) if (io[d] > 0) out = out (out ? "；" : "") sprintf("`%s` 最高 util %d%%、w_await %.0fms、util>=90%% %d 段", d, u[d], a[d], b[d] + 0)
                 if (out) printf "%s；PSI full 最高 %.1f%%", out, pf
             }')
-        [ -n "$line" ] && echo "- 磁碟 IO（診斷）：$line"
+        space=$(awk -F'\t' '$2 == "space" { n++; if ($3 + 0 > u) u = $3 + 0 } END { if (n) printf "；容器儲存最多用 %.1f GB", u / 1048576 }' "$tsv")
+        [ -n "$line" ] && echo "- 磁碟 IO（診斷）：$line$space"
         ;;
     *)
         echo "usage: $0 watch|report|summary <tsv>" >&2
