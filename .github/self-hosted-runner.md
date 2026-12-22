@@ -14,13 +14,15 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
 超過上限的 job 會排隊等。四台同時跑會超過記憶體配額一點，細節見 `garm/README.md`。
 
-兩個 workflow 都有 `cloud` 選項，選 `gcp` 會改開在 OS4Y 的 GCP 專案（另一套 GARM），scale set 名字多一個 `-gcp`：
+兩個 workflow 都有 `cloud` 選項，選 `gcp` 會改開在 OS4Y 的 GCP 專案（另一套 GARM），scale set 名字多一個 `-gcp`。
+kafka-e2e 的 `cloud` 還可以選 `gcp-c2d-highcpu-32`，不看測試量，固定用這個機型：
 
 | workflow    | `runs-on` | VM 規格 | 同時最多 |
 |-------------|-----------|---------|----------|
 | kafka-junit | `kafka-junit-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 1 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | kafka-e2e   | `kafka-e2e-small-gcp` | `c2d-highcpu-16`，16 核 / 32 GB | 1 |
+| kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 1 |
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
