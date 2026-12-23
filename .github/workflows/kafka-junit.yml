@@ -40,7 +40,7 @@ on:
       # 名字是 <在哪裡>-<核數>-<記憶體>，跟 kafka-e2e 一樣。對應的 scale set 寫在 junit job 的 runs-on，
       # 同時最多幾台見 .github/self-hosted-runner.md
       machine:
-        description: 機器，平常用 openstack-32c-64g，要排隊時再選 gcp-32c-128g
+        description: 機器
         type: choice
         options: [openstack-32c-64g, gcp-32c-128g]
         default: openstack-32c-64g

@@ -50,7 +50,7 @@ on:
       #   gcp-32c-64g：固定機型 (c2d-highcpu-32)，要在同一種機器上比較效能時用
       #   gcp-128c-512g：要快點跑完全套時用，只有一台而且比較貴，平常不要選
       machine:
-        description: 機器。16c 跑一兩個測試，32c 能跑全套，gcp-32c 比效能用，gcp-128c 最快但比較貴
+        description: 機器
         type: choice
         options: [openstack-16c-32g, openstack-32c-64g, gcp-32c-64g, gcp-128c-512g]
         default: openstack-32c-64g
