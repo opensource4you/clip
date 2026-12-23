@@ -44,7 +44,7 @@ on:
         type: choice
         options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
         default: "deflake=3"
-      # gcp 是 OS4Y 的 GCP 專案上另一套 GARM，scale set 名字多一個 -gcp，大小一樣由 plan 決定，各自同時最多一台。
+      # gcp 是 OS4Y 的 GCP 專案上另一套 GARM，scale set 名字多一個 -gcp，大小一樣由 plan 決定。各自同時最多幾台見 .github/self-hosted-runner.md。
       # gcp-<機型> 不看測試量，固定用那個機型，給要在同一種機器上比較效能的人用
       cloud:
         description: VM 開在哪裡

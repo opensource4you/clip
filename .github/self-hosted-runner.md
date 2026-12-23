@@ -19,10 +19,12 @@ kafka-e2e 的 `cloud` 還可以選 `gcp-c2d-highcpu-32`，不看測試量，固�
 
 | workflow    | `runs-on` | VM 規格 | 同時最多 |
 |-------------|-----------|---------|----------|
-| kafka-junit | `kafka-junit-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 1 |
+| kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | kafka-e2e   | `kafka-e2e-small-gcp` | `c2d-highcpu-16`，16 核 / 32 GB | 1 |
-| kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 1 |
+| kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
+
+配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 160 核、C2D 用 80 核，不會互相搶。
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
