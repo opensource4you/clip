@@ -6,6 +6,8 @@
 - report.json / report.txt / session_log.info / test_log.info 原樣複製
 - 其他文字 log (包括 --compress 產生的 .tgz 裡的檔案) 只留 WARN / ERROR / FATAL 的記錄，
   連同後面接著的 stack trace；同樣的記錄 (數字不同也算同樣) 只留第一次，標上出現次數
+- 沒經過 log4j、直接印到 stdout / stderr 的也留：JVM 的 "WARNING: ..."、native image 的 "Fatal error"、
+  沒人接的例外 ("Exception in thread ...")
 - *.debug、report.html / css / xml 和二進位檔略過
 完整的 results 不動，需要看完整 DEBUG log 時再回去找。
 """
@@ -26,6 +28,8 @@ INTERESTING = re.compile(
     r"|^\[(?:WARNING|ERROR|CRITICAL)\s*-"
     r"|^(?:WARN|ERROR|FATAL)\b"
 )
+# 沒經過 log4j 的輸出，前面沒有時間。接在 WARN / ERROR 記錄後面的算那筆的 stack trace，不另外開一筆
+UNLOGGED = re.compile(r"^(?:WARNING|SEVERE|Fatal error|Exception in thread)\b")
 TIMESTAMP = re.compile(r"^\[\d{4}-\d\d-\d\d[ T][\d:,.]+\]\s*|^\[(\w+)\s*-\s*[\d-]+ [\d:,.]+\s*-")
 MAX_TRACE_LINES = 80
 MAX_LINE = 2000
@@ -40,7 +44,8 @@ def records(lines):
     """把行切成記錄：開頭行加上接在後面、不是新記錄開頭的行 (stack trace)。"""
     current = None
     for line in lines:
-        if RECORD_START.match(line) or INTERESTING.match(line) or current is None:
+        if (RECORD_START.match(line) or INTERESTING.match(line) or current is None
+                or (UNLOGGED.match(line) and not INTERESTING.match(current[0]))):
             if current is not None:
                 yield current
             current = [line]
@@ -53,7 +58,7 @@ def records(lines):
 def digest_text(text: str) -> str:
     kept = {}  # key -> [lines, count]，dict 保留第一次出現的順序
     for rec in records(text.splitlines()):
-        if not INTERESTING.match(rec[0]):
+        if not (INTERESTING.match(rec[0]) or UNLOGGED.match(rec[0])):
             continue
         head = TIMESTAMP.sub(r"\1", rec[0])
         # 數字 (offset、id、時間) 不同但內容一樣的視為同一筆；stack trace 的第一行一併納入
