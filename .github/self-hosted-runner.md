@@ -10,21 +10,31 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 |-------------|------------------------------|---------|----------|------|
 | kafka-junit | `kafka-junit` | `d1.4xlarge`，32 核 / 64 GB | 2 | 完整跑一次 JUnit，Gradle 自己平行，吃滿整台機器 |
 | kafka-e2e   | `kafka-e2e`   | `d1.4xlarge`，32 核 / 64 GB | 2 | ducktape 系統測試，用 rootless podman 起一堆容器 |
-| kafka-e2e   | `kafka-e2e-small` | `d1.2xlarge`，16 核 / 32 GB | 3 | 同上，測試量少的時候用。workflow 自己選 |
+| kafka-e2e   | `kafka-e2e-small` | `d1.2xlarge`，16 核 / 32 GB | 3 | 同上，只跑一兩個測試時選 |
 
 超過上限的 job 會排隊等。四台同時跑會超過記憶體配額一點，細節見 `garm/README.md`。
 
-兩個 workflow 都有 `cloud` 選項，選 `gcp` 會改開在 OS4Y 的 GCP 專案（另一套 GARM），scale set 名字多一個 `-gcp`。
-kafka-e2e 的 `cloud` 還可以選 `gcp-c2d-highcpu-32`，不看測試量，固定用這個機型：
+也可以改開在 OS4Y 的 GCP 專案（另一套 GARM）：
 
 | workflow    | `runs-on` | VM 規格 | 同時最多 |
 |-------------|-----------|---------|----------|
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
-| kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
-| kafka-e2e   | `kafka-e2e-small-gcp` | `c2d-highcpu-16`，16 核 / 32 GB | 1 |
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
+| kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 160 核、C2D 用 80 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核，不會互相搶。
+
+kafka-junit 用 `cloud` 選 `openstack`（預設）或 `gcp`。kafka-e2e 用 `machine` 選，名字就是規格：
+
+| `machine` | `runs-on` | 什麼時候選 |
+|-----------|-----------|------------|
+| `openstack-16c-32g` | `kafka-e2e-small` | 跑一兩個測試 |
+| `openstack-32c-64g`（預設） | `kafka-e2e` | 全套也能跑 |
+| `gcp-32c-64g` | `kafka-e2e-c2d-highcpu-32-gcp` | 要在同一種機器上比較效能 |
+| `gcp-128c-512g` | `kafka-e2e-gcp` | 要快點跑完全套。只有一台而且比較貴，平常不要選 |
+
+容器儲存要不要放 tmpfs 不用選，VM 開好後看實際的記憶體決定（至少 128 GB，而且每核至少 3 GB），
+目前只有 `gcp-128c-512g` 符合，其他三種都寫在磁碟上。
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。

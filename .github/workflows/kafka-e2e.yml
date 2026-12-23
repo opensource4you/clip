@@ -1,11 +1,11 @@
 # 取代原本 Jenkins 的 kafka_e2e pipeline：在社群 VM（GARM 動態開的 runner）上跑 Kafka ducktape 系統測試。
 # 觸發：Actions -> kafka-e2e -> Run workflow（只有對 clip 有 write 權限的人能按）。
 # 每個 job 一台自己的 VM，等同原本的 throttle(kafka_one_per_node)。
-# VM 有兩種大小，plan 這個 job 依這次的測試量決定用哪一種。
+# 用哪種 VM 由表單上的 machine 決定。
 # Runner 說明見 .github/self-hosted-runner.md
 
 name: kafka-e2e
-run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.mode != 'deflake=3' && format(' {0}', inputs.mode) || '' }}${{ inputs.cloud != 'openstack' && format(' {0}', inputs.cloud) || '' }}"
+run-name: "e2e ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tc_paths }}${{ inputs.kafka_mode == 'native' && ' native' || '' }}${{ inputs.mode != 'deflake=3' && format(' {0}', inputs.mode) || '' }}${{ inputs.machine != 'openstack-32c-64g' && format(' {0}', inputs.machine) || '' }}"
 
 on:
   workflow_dispatch:
@@ -44,93 +44,30 @@ on:
         type: choice
         options: ["deflake=3", "deflake=1", "repeat=3", "repeat=5", "repeat=10"]
         default: "deflake=3"
-      # gcp 是 OS4Y 的 GCP 專案上另一套 GARM，scale set 名字多一個 -gcp，大小一樣由 plan 決定。各自同時最多幾台見 .github/self-hosted-runner.md。
-      # gcp-<機型> 不看測試量，固定用那個機型，給要在同一種機器上比較效能的人用
-      cloud:
-        description: VM 開在哪裡
+      # 名字是 <在哪裡>-<核數>-<記憶體>，對應的 scale set 寫在 e2e job 的 runs-on，同時最多幾台見 .github/self-hosted-runner.md
+      #   openstack-16c-32g：跑一兩個測試
+      #   openstack-32c-64g：全套也能跑
+      #   gcp-32c-64g：固定機型 (c2d-highcpu-32)，要在同一種機器上比較效能時用
+      #   gcp-128c-512g：要快點跑完全套時用，只有一台而且比較貴，平常不要選
+      machine:
+        description: 機器。16c 跑一兩個測試，32c 能跑全套，gcp-32c 比效能用，gcp-128c 最快但比較貴
         type: choice
-        options: [openstack, gcp, gcp-c2d-highcpu-32]
-        default: openstack
+        options: [openstack-16c-32g, openstack-32c-64g, gcp-32c-64g, gcp-128c-512g]
+        default: openstack-32c-64g
 
 permissions:
   contents: read
 
 jobs:
-  # 決定這次用哪個 scale set。只讀 Kafka 的測試原始碼來估測試量，幾秒就好，
-  # 跑在 GitHub 的機器上，不佔社群的 VM
-  plan:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      runner: ${{ steps.pick.outputs.runner }}
-    env:
-      ACCOUNT: ${{ inputs.account }}
-      REVISION: ${{ inputs.revision }}
-      TC_PATHS: ${{ inputs.tc_paths }}
-      KAFKA_MODE: ${{ inputs.kafka_mode }}
-      MODE: ${{ inputs.mode }}
-      CLOUD: ${{ inputs.cloud }}
-      # 估出來的測試數不超過這個就用 small。每個 @matrix / @parametrize 只算一個，@matrix 展開的組合數不算，
-      # 所以還是會低估
-      SMALL_MAX_TESTS: "15"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: clip
-          sparse-checkout: .github/scripts/kafka
-
-      - name: Pick runner
-        id: pick
-        run: |
-          [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
-          [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
-          [[ "$TC_PATHS" =~ ^[A-Za-z0-9._/:@=,\ -]*$ ]] || { echo "::error::bad tc_paths"; exit 1; }
-          [[ "$MODE" =~ ^(deflake|repeat)=[1-9][0-9]?$ ]] || { echo "::error::bad mode"; exit 1; }
-          REPEAT=1
-          [[ "$MODE" == repeat=* ]] && REPEAT=${MODE#repeat=}
-
-          # native 也照測試量決定：native-image 的 thread 數跟著 CPU 走，16 核的 small 用量更低，
-          # 而且 image 是在測試容器起來之前 build 的 (48 核上 Compiling methods 最高約 3.6 GB，run 48976262377)
-          # 只需要 tests/kafkatest，不抓整個 repo
-          mkdir kafka && cd kafka
-          git init -q
-          git remote add origin "https://github.com/${ACCOUNT}/kafka"
-          git sparse-checkout set tests/kafkatest
-          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "+${REVISION}:tmp"
-          git switch -q tmp
-          cd ..
-          read -ra tests <<< "${TC_PATHS//,/ }"
-          resolved=()
-          if [ "${#tests[@]}" -gt 0 ]; then
-            out=$(bash clip/.github/scripts/kafka/resolve_tests.sh kafka "${tests[@]}") \
-              || { echo "::error::cannot resolve tc_paths: $TC_PATHS"; exit 1; }
-            mapfile -t resolved <<< "$out"
-          fi
-          n=$(bash clip/.github/scripts/kafka/count_tests.sh kafka "${resolved[@]}")
-          # --repeat 會把每個測試跑 REPEAT 次
-          n=$(( n * REPEAT ))
-          if [ "$n" -le "$SMALL_MAX_TESTS" ]; then size=small; else size=large; fi
-          why="估計 $n 個測試（門檻 $SMALL_MAX_TESTS）"
-
-          case "$size" in
-            small) runner=kafka-e2e-small ;;
-            large) runner=kafka-e2e ;;
-          esac
-          case "$CLOUD" in
-            gcp) runner="${runner}-gcp" ;;
-            gcp-*)
-              size=${CLOUD#gcp-}
-              runner="kafka-e2e-${size}-gcp"
-              why="手動指定機型，估計 $n 個測試" ;;
-          esac
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
-          echo "size: $size -> $runner，$why"
-          echo "VM: \`$runner\`（$size，$why）" >> "$GITHUB_STEP_SUMMARY"
-
   e2e:
-    needs: plan
-    # GARM scale set 的名字，不是 label。每個 job 一台全新的 VM，跑完刪掉，見 garm/README.md
-    runs-on: ${{ needs.plan.outputs.runner }}
+    # machine 對應到 GARM scale set 的名字，不是 label。每個 job 一台全新的 VM，跑完刪掉，見 garm/README.md
+    runs-on: >-
+      ${{ fromJSON('{
+        "openstack-16c-32g": "kafka-e2e-small",
+        "openstack-32c-64g": "kafka-e2e",
+        "gcp-32c-64g": "kafka-e2e-c2d-highcpu-32-gcp",
+        "gcp-128c-512g": "kafka-e2e-gcp"
+      }')[inputs.machine] }}
     # 壓力測試 (repeat) 最多 6 小時，不小心整套重複跑也不會把 VM 佔好幾天；一般跑法照舊 24 小時
     timeout-minutes: ${{ startsWith(inputs.mode, 'repeat=') && 360 || 1440 }}
     env:
@@ -139,6 +76,7 @@ jobs:
       TC_PATHS: ${{ inputs.tc_paths }}
       MODE: ${{ inputs.mode }}
       KAFKA_MODE: ${{ inputs.kafka_mode }}
+      MACHINE: ${{ inputs.machine }}
     steps:
       # VM 是乾淨的 Ubuntu cloud image：補上缺的工具和 podman。
       # rootless podman 要 runner 使用者有 subuid/subgid；
@@ -419,6 +357,7 @@ jobs:
             echo "## kafka-e2e: \`${ACCOUNT}/${REVISION}\`"
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
+            echo "- machine: \`${MACHINE}\`"
             echo "- tests: \`${TC_PATHS:-all}\`"
             if [ -n "$RESOLVED_TC_PATHS" ] && [ "$RESOLVED_TC_PATHS" != "$TC_PATHS" ]; then
               echo "- resolved: \`${RESOLVED_TC_PATHS}\`"
