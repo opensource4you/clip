@@ -29,7 +29,7 @@ on:
         options: ["0", "1", "2", "3"]
         default: "1"
       jdk:
-        description: JDK 版本（Temurin）
+        description: JDK 版本（Zulu）
         type: choice
         options: ["17", "21", "25"]
         default: "17"
@@ -102,9 +102,10 @@ jobs:
           echo "TASKS=$tasks" >> "$GITHUB_ENV"
           echo "runner: $RUNNER_NAME"
 
+      # 暫時用 Zulu：Adoptium 因資安事件把 api.adoptium.net 下線，全新的 VM 裝不了 Temurin。API 恢復後可以改回 temurin
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ inputs.jdk }}
 
       - name: Fetch kafka

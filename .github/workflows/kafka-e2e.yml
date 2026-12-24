@@ -236,9 +236,10 @@ jobs:
           [[ "$image" == */* ]] || image="docker.io/library/$image"
           echo "jdk_version=$image" >> "$GITHUB_ENV"
 
+      # 暫時用 Zulu：Adoptium 因資安事件把 api.adoptium.net 下線，全新的 VM 裝不了 Temurin。API 恢復後可以改回 temurin
       - uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ env.BUILD_JDK }}
 
       - name: Build
