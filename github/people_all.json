@@ -196,6 +196,7 @@
     "kubernetes-sigs/dra-driver-nvidia-gpu",
     "ray-project/ray",
     "kuberay-project/kuberay",
-    "sgl-project/sglang"
+    "sgl-project/sglang",
+    "cruise-control-for-kafka/cruise-control"
   ]
 }
