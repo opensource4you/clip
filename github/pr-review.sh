@@ -2,11 +2,18 @@
 # pr-review.sh
 # Fetch a GitHub PR, merge it (no commit) onto the latest base branch, and write
 # ONE markdown bundle for review:
-#   PR metadata + description, CI check results for the PR head, full discussion
-#   (comments, reviews, inline review threads with their resolved state), commit
-#   list, stat, full diff, and full contents of modified files.
+#   PR metadata + description, the JIRA ticket(s) named in the PR title
+#   (KAFKA-NNNN), CI check results for the PR head, full discussion (comments,
+#   reviews, inline review threads with their resolved state), commit list, what
+#   changed since the previous bundle of the same PR, stat, full diff, and full
+#   contents of modified files.
 #   Only the diff context quoted under each inline thread is shortened (see
 #   HUNK_LINES); everything else is complete.
+#
+# Changes since the last bundle: the PR head recorded in the existing bundle in
+# OUT_DIR is compared with the new head. Commits that only came in from the base
+# branch (a merge of trunk, a rebase) are left out. Running the script again
+# without new commits keeps the last comparison. Needs git 2.38 or newer.
 #
 # Usage:
 #   pr-review.sh <pr-url> [base-branch]         # any GitHub repo, e.g.
@@ -28,12 +35,18 @@
 #   HUNK_LINES    diff lines quoted under each inline thread; default 12, 0 = the
 #                 whole hunk as GitHub returns it
 #   GITHUB_API_URL  API root; default https://api.github.com
+#   JIRA_URL      JIRA root; default https://issues.apache.org/jira (read without
+#                 signing in)
 #
 # Side effects (same as the manual workflow): the working tree is hard-reset,
 # untracked files are removed, <base-branch> is forced to match upstream, and
 # the PR changes are left UNSTAGED in the working tree when the script exits.
-# On merge conflict the script aborts the merge and exits 1. If git refuses to
-# start the merge at all, the script prints git's own error and exits 1.
+# On merge conflict the bundle is still written: it lists the conflicted files and
+# shows the PR against its own merge base instead of the latest base branch. The
+# merge is aborted, so the working tree is plain <base-branch> WITHOUT the PR, and
+# the script exits 1 so that a chained test command does not run on it. If git
+# refuses to start the merge at all, the script prints git's own error, writes no
+# bundle and exits 1.
 
 set -euo pipefail
 
@@ -99,24 +112,36 @@ MERGE_BASE="$(git merge-base HEAD "$PR_NUMBER")"
 BEHIND="$(git rev-list --count "$PR_NUMBER..HEAD")"
 COMMITS="$(git log --format='- %h %s (%an, %as)' "$MERGE_BASE..$PR_NUMBER")"
 
+CONFLICTS=""   # conflicted files, one per line; empty means the merge was clean
+
 echo "==> Merging PR #$PR_NUMBER into $MAIN (no commit)"
 # The merge is never committed, but `git merge --no-ff` still checks the
 # committer identity. Pass a placeholder so the script needs no git config on
 # a fresh machine or account.
 if ! MERGE_OUT="$(git -c user.name=pr-review -c user.email=pr-review@localhost \
                     merge -q --no-commit --no-ff "$PR_NUMBER" 2>&1)"; then
-  if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    echo "ERROR: PR #$PR_NUMBER conflicts with $MAIN @ $BASE_SHA in:" >&2
-    git diff --name-only --diff-filter=U | sed 's/^/  /' >&2
-    git merge --abort
-    echo "Merge aborted. Branch '$PR_NUMBER' is kept for inspection; ask the author to rebase." >&2
-  else
-    # No MERGE_HEAD: git refused to start the merge, so this is not a conflict.
+  CONFLICTS="$(git diff --name-only --diff-filter=U)"
+  if [ -z "$CONFLICTS" ]; then
+    # Nothing is unmerged: git refused to start the merge, so this is not a conflict.
     echo "ERROR: git could not merge PR #$PR_NUMBER into $MAIN @ $BASE_SHA:" >&2
     printf '%s\n' "$MERGE_OUT" | sed 's/^/  /' >&2
+    exit 1
   fi
-  exit 1
+  git merge --abort
+  echo "WARNING: PR #$PR_NUMBER conflicts with $MAIN @ $BASE_SHA in:" >&2
+  printf '%s\n' "$CONFLICTS" | sed 's/^/  /' >&2
+  echo "Merge aborted. The bundle will show the PR against its own merge base." >&2
 fi
+
+# The PR's changes: merged onto the latest base, or, on conflict, the PR head
+# against its merge base.
+pr_diff() {
+  if [ -z "$CONFLICTS" ]; then
+    git diff HEAD -M "$@"
+  else
+    git diff "$MERGE_BASE" "$PR_SHA" -M "$@"
+  fi
+}
 
 # ---- PR description + discussion from the GitHub API (needs python3) -------
 pr_discussion() {
@@ -126,11 +151,12 @@ pr_discussion() {
     return
   fi
   python3 - "$REPO_SLUG" "$PR_NUMBER" <<'PY'
-import json, os, sys, urllib.request
+import json, os, re, sys, urllib.request
 
 slug, num = sys.argv[1], sys.argv[2]
 token = os.environ.get("GITHUB_TOKEN") or ""
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+JIRA = os.environ.get("JIRA_URL", "https://issues.apache.org/jira").rstrip("/")
 HUNK_LINES = int(os.environ.get("HUNK_LINES", "12"))
 
 def headers():
@@ -163,6 +189,83 @@ def get(path, paginate=False, key=None):
 def text(body):
     body = (body or "").strip()
     return body if body else "_(no text)_"
+
+def fence(body):
+    """Quote text that is not markdown. JIRA markup uses "#" for numbered lists,
+    which would turn into headings, so it goes in a code block that is longer
+    than any run of backticks inside it."""
+    body = text(body).replace("\r\n", "\n")
+    ticks = "`" * max([4] + [len(m) + 1 for m in re.findall("`+", body)])
+    return f"{ticks}text\n{body}\n{ticks}"
+
+def jira_get(path):
+    req = urllib.request.Request(JIRA + "/rest/api/2" + path, headers={
+        "Accept": "application/json", "User-Agent": "pr-review.sh"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+def jira_ticket(key):
+    print(f"## JIRA {key}\n")
+    print(f"{JIRA}/browse/{key}\n")
+    try:
+        issue = jira_get(f"/issue/{key}?fields=summary,issuetype,status,resolution,priority,"
+                         "reporter,assignee,created,updated,versions,fixVersions,components,"
+                         "labels,parent,issuelinks,description,comment")
+        f = issue["fields"]
+        page = f.get("comment") or {}
+        comments = list(page.get("comments") or [])
+        total = page.get("total") or len(comments)
+        failed = None
+        while len(comments) < total:
+            try:
+                more = jira_get(f"/issue/{key}/comment?startAt={len(comments)}&maxResults=100")["comments"]
+            except Exception as e:
+                failed = e
+                break
+            if not more:
+                break
+            comments.extend(more)
+    except Exception as e:
+        print(f"_(JIRA request failed: {e})_\n")
+        return
+
+    def name(v):
+        return (v or {}).get("displayName") or (v or {}).get("name") or ""
+    def names(v):
+        return ", ".join(name(x) for x in v or [])
+    links = []
+    for l in f.get("issuelinks") or []:
+        for side, verb in (("outwardIssue", "outward"), ("inwardIssue", "inward")):
+            if l.get(side):
+                other = l[side]
+                links.append(f"{l['type'][verb]} {other['key']} ({(other.get('fields') or {}).get('summary', '')})")
+    parent = f.get("parent")
+    if issue.get("key") and issue["key"] != key:
+        print(f"**Moved to:** {issue['key']}  ")
+    for label, value in (
+            ("Summary", f.get("summary")), ("Type", name(f.get("issuetype"))),
+            ("Status", name(f.get("status"))), ("Resolution", name(f.get("resolution"))),
+            ("Priority", name(f.get("priority"))),
+            ("Reporter", name(f.get("reporter"))), ("Assignee", name(f.get("assignee"))),
+            ("Created", f.get("created")), ("Updated", f.get("updated")),
+            ("Affects versions", names(f.get("versions"))),
+            ("Fix versions", names(f.get("fixVersions"))),
+            ("Components", names(f.get("components"))),
+            ("Labels", ", ".join(f.get("labels") or [])),
+            ("Parent", f"{parent['key']} ({(parent.get('fields') or {}).get('summary', '')})" if parent else ""),
+            ("Links", "; ".join(links))):
+        if value:
+            print(f"**{label}:** {value}  ")
+    print("\n### JIRA description\n")
+    print(fence(f.get("description")) + "\n")
+    print(f"### JIRA comments ({total})\n")
+    if not comments:
+        print("_(no comments yet)_\n")
+    for c in comments:
+        print(f"**{name(c.get('author')) or 'unknown'}** ({c.get('created')}):\n")
+        print(fence(c.get("body")) + "\n")
+    if len(comments) < total:
+        print(f"_({total - len(comments)} more comments could not be read{f': {failed}' if failed else ''})_\n")
 
 def thread_states():
     """Root review-comment id -> True if the thread is resolved. The REST API
@@ -272,6 +375,13 @@ print()
 print(text(pr.get("body")))
 print()
 
+# dict.fromkeys drops repeats and keeps the order of the title.
+for key in dict.fromkeys(k.upper() for k in re.findall(r"\bKAFKA-[0-9]+\b", pr["title"], re.I)):
+    try:
+        jira_ticket(key)
+    except Exception as e:  # an unexpected reply must not cost the rest
+        print(f"\n_(could not read the JIRA reply: {e!r})_\n")
+
 ci_checks(pr["head"]["sha"])
 
 # Build one chronological timeline: conversation comments, review verdicts,
@@ -346,6 +456,94 @@ PY
 # ---- Write bundle ----------------------------------------------------------
 mkdir -p "$OUT_DIR"
 BUNDLE="$OUT_DIR/$REPO_NAME-pr-$PR_NUMBER.md"
+# Written next to the bundle and moved over it at the end, so an interrupted run
+# does not lose the PR head recorded in the old one.
+BUNDLE_TMP="$BUNDLE.tmp"
+FILE_TMP="$(mktemp)"
+trap 'rm -f "$BUNDLE_TMP" "$FILE_TMP"' EXIT
+
+# PREV_SHA is the head to compare with: the head of the last bundle or, when that
+# is still the current head, the one the last bundle was compared with. Only the
+# header is read, since the rest of a bundle can contain anything.
+PREV_SHA="" PREV_TIME="" SAME_HEAD_TIME=""
+if [ -f "$BUNDLE" ]; then
+  OLD_HEADER="$(sed -n '1,12p' "$BUNDLE")"
+  header() { printf '%s\n' "$OLD_HEADER" | sed -nE "s/^- $1\$/\\1/p" | sed -n 1p; }
+  # Two repos can share a name (a fork), and so a file name.
+  if [[ "$OLD_HEADER" == "# PR #$PR_NUMBER review bundle ($REPO_SLUG)"$'\n'* ]]; then
+    PREV_SHA="$(header 'PR head: `([0-9a-f]{40})`')"
+    PREV_TIME="$(header 'Generated: ([0-9TZ:-]+)')"
+    if [ "$PREV_SHA" = "$PR_SHA" ]; then
+      SAME_HEAD_TIME="$PREV_TIME"
+      PREV_SHA="$(header 'Compared with: `([0-9a-f]{40})` .*')"
+      PREV_TIME="$(header 'Compared with: `[0-9a-f]{40}` \(bundle of ([0-9TZ:-]+)\)')"
+    fi
+  fi
+fi
+
+# What the author changed between PREV_SHA and the current head. The old head is
+# first merged with the new head's merge base, so commits that only came in from
+# the base branch are on both sides and drop out of the diff.
+changes_since_last() {
+  [ -n "$PREV_SHA$SAME_HEAD_TIME" ] || return 0
+  echo "## Changes since the last bundle"
+  echo
+  if [ -n "$SAME_HEAD_TIME" ]; then
+    echo "The PR head has not moved since the last bundle ($SAME_HEAD_TIME)."
+    [ -n "$PREV_SHA" ] && echo "Below is the last change before that."
+    echo
+    [ -n "$PREV_SHA" ] || return 0
+  fi
+  echo "Old head \`$PREV_SHA\` (bundle of $PREV_TIME), new head \`$PR_SHA\`."
+  echo
+  # After a force push the old head may only exist on GitHub.
+  if ! git cat-file -e "$PREV_SHA^{commit}" 2>/dev/null \
+     && ! git fetch -q "$UPSTREAM" "$PREV_SHA" >/dev/null 2>&1; then
+    echo "_(the old head is no longer available, so there is nothing to compare with)_"
+    echo
+    return 0
+  fi
+  if ! git merge-base --is-ancestor "$PREV_SHA" "$PR_SHA"; then
+    echo "The branch was force-pushed or rebased, so commits below can be old ones with a new hash."
+    echo
+  fi
+  local new_commits merged tree old_conflicts
+  new_commits="$(git log --format='- %h %s (%an, %as)' "$PR_SHA" --not "$PREV_SHA" "$BASE_SHA")"
+  echo "New commits:"
+  echo
+  echo "${new_commits:-_(none)_}"
+  echo
+  # Exit 1 means conflicts; the tree is still written, with conflict markers.
+  merged="$(git merge-tree --write-tree --name-only --no-messages "$MERGE_BASE" "$PREV_SHA" 2>/dev/null)" \
+    || [ $? -eq 1 ] || merged=""
+  tree="$(printf '%s\n' "$merged" | sed -n 1p)"
+  if [ -z "$tree" ]; then
+    echo "_(could not compute the difference; it needs git 2.38 or newer)_"
+    echo
+    return 0
+  fi
+  old_conflicts="$(printf '%s\n' "$merged" | sed 1d)"
+  if git diff --quiet "$tree" "$PR_SHA"; then
+    echo "No change to the PR itself, only a merge or rebase of \`$MAIN\`."
+    echo
+    return 0
+  fi
+  echo "Changes that only came from \`$MAIN\` are left out."
+  if [ -n "$old_conflicts" ]; then
+    echo "The old head conflicts with \`$MAIN\` in these files, so their old side below has conflict markers and the diff includes how the author resolved them:"
+    echo
+    printf '%s\n' "$old_conflicts" | sed 's/.*/- `&`/'
+  fi
+  echo
+  echo '```'
+  git diff "$tree" "$PR_SHA" -M --stat=10000
+  echo '```'
+  echo
+  echo '````diff'
+  git diff "$tree" "$PR_SHA" -M
+  echo '````'
+  echo
+}
 
 lang_of() {
   case "${1##*.}" in
@@ -378,49 +576,68 @@ echo "==> Writing $BUNDLE"
   echo "- Base branch: \`$MAIN\` @ \`$BASE_SHA\`"
   echo "- PR head: \`$PR_SHA\`"
   echo "- Merge base: \`$MERGE_BASE\` (PR is $BEHIND commit(s) behind \`$MAIN\`)"
-  echo "- Merge status: clean"
-  echo
-  echo "The diff and file contents below are the PR merged onto the latest \`$MAIN\`, not the PR's own base commit."
+  if [ -n "$PREV_SHA" ]; then
+    echo "- Compared with: \`$PREV_SHA\` (bundle of $PREV_TIME)"
+  fi
+  if [ -z "$CONFLICTS" ]; then
+    echo "- Merge status: clean"
+    echo
+    echo "The diff and file contents below are the PR merged onto the latest \`$MAIN\`, not the PR's own base commit."
+  else
+    echo "- Merge status: CONFLICT with the latest \`$MAIN\`"
+    echo
+    echo "The diff and file contents below are the PR at its own head against its merge base, because it does not merge onto the latest \`$MAIN\`. Conflicted files:"
+    echo
+    printf '%s\n' "$CONFLICTS" | sed 's/.*/- `&`/'
+  fi
   echo
   pr_discussion
   echo "## Commits in PR"
   echo
   echo "${COMMITS:-_(none)_}"
   echo
+  changes_since_last
   echo "## Changed files"
   echo
   echo '```'
   # Wide enough that git never abbreviates long paths with "...".
-  git diff HEAD -M --stat=10000
+  pr_diff --stat=10000
   echo '```'
   echo
   echo "## Diff"
   echo
   echo '````diff'
-  git diff HEAD -M
+  pr_diff
   echo '````'
   echo
-  echo "## Full contents of modified files (post-merge)"
+  echo "## Full contents of modified files ($([ -z "$CONFLICTS" ] && echo post-merge || echo "at the PR head"))"
   echo
   echo "_Added files are omitted here since the diff already contains them in full. Deleted and binary files are omitted. All other files are included in full._"
   echo
-  git diff HEAD -M --name-status | while IFS=$'\t' read -r st p1 p2; do
+  pr_diff --name-status | while IFS=$'\t' read -r st p1 p2; do
     code="${st:0:1}"
     path="${p2:-$p1}"
     case "$code" in M|R|C) ;; *) continue ;; esac
-    [ -f "$path" ] || continue
-    grep -qI '' "$path" || continue   # skip binary
-    total="$(wc -l < "$path" | tr -d ' ')"
+    src="$path"
+    if [ -n "$CONFLICTS" ]; then
+      # The working tree does not have the PR.
+      git cat-file blob "$PR_SHA:$path" > "$FILE_TMP" 2>/dev/null || continue
+      src="$FILE_TMP"
+    fi
+    [ -f "$src" ] || continue
+    grep -qI '' "$src" || continue   # skip binary
+    total="$(wc -l < "$src" | tr -d ' ')"
     echo "### $path ($total lines)"
     echo
     echo "\`\`\`\`$(lang_of "$path")"
-    cat "$path"
+    cat "$src"
     # Close the fence on its own line even if the file has no trailing newline.
-    [ -z "$(tail -c 1 "$path")" ] || echo
+    [ -z "$(tail -c 1 "$src")" ] || echo
     echo '````'
     echo
   done
-} > "$BUNDLE"
+} > "$BUNDLE_TMP"
+mv "$BUNDLE_TMP" "$BUNDLE"
 
 # ---- Leave the repo in the same state as the manual workflow ---------------
 git reset -q >/dev/null 2>&1 || true
@@ -429,4 +646,8 @@ git branch -D "$PR_NUMBER" >/dev/null
 echo
 echo "==> Done"
 echo "    bundle : $BUNDLE ($(du -h "$BUNDLE" | cut -f1))"
+if [ -n "$CONFLICTS" ]; then
+  echo "    working tree: plain $MAIN, WITHOUT the PR (it conflicts; ask the author to rebase)"
+  exit 1
+fi
 echo "    working tree: PR changes left unstaged on $MAIN"
