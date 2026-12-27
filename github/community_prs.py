@@ -604,7 +604,7 @@ tr.grp{{scroll-margin-top:var(--thead-h,37px)}}
 .wait-r{{color:var(--info-fg)}} .fl.stale{{color:var(--red);font-weight:600}}
 .gstat .cf{{color:var(--red)}} .gstat .ap,.mv-ok{{color:var(--ok-fg)}} .gstat .cr,.mv-cr{{color:var(--warn-fg)}} .mv-c{{color:var(--muted)}}
 .by{{color:var(--muted);font-size:12px;margin-right:6px}}
-nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;background:var(--head-hover);border-radius:4px}} nav.pages a{{padding:2px 8px}}
+nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;background:var(--head-hover);border-radius:4px}} nav.pages a{{padding:2px 8px}} nav.pages a,nav.pages b{{white-space:nowrap}}
 #theme{{float:right;font-size:12px;padding:2px 8px;cursor:pointer;background:var(--input-bg);color:var(--muted);border:1px solid var(--input-bd);border-radius:4px}}
 @media (max-width:1000px){{
   .layout main{{padding-bottom:0}}
