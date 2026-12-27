@@ -198,8 +198,5 @@
     "kuberay-project/kuberay",
     "sgl-project/sglang",
     "cruise-control-for-kafka/cruise-control"
-  ],
-  "review_requested": [
-    "chia7712"
   ]
 }
