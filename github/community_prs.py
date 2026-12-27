@@ -21,7 +21,13 @@ from recent commits, reviews and comments.
 of the ones they wrote, with their own verdict and review count. Plain conversation
 comments without a review don't count. --since then means "reviewed on or after".
 
-people file: {"users": [...], "repos": [...]}; a plain list of logins also works.
+The open page can also show whose review a PR waits for. List those reviewers under
+"review_requested" in the people file (or pass --review-requested LOGIN): PRs already on
+the page get a "👀 login" mark, and other people's PRs that wait for their review are listed
+in a group of their own, "review-requested:<login>". It is opt-in per person because repos
+that request reviews automatically would bury the page.
+
+people file: {"users": [...], "repos": [...], "review_requested": [...]}; a plain list of logins also works.
 Auth: uses whatever `gh auth login` set up; no separate token needed.
 """
 
@@ -48,6 +54,7 @@ WORKERS = 8         # concurrent requests
 RETRIES = 4
 TIMELINE = 30       # recent commits/reviews/comments per open PR, used to work out who the PR is waiting on
 WAIT_DAYS = 14      # no progress for this long counts as idle
+RR = "review-requested:"   # group key prefix for PRs that wait for someone's review; ":" can't be in a login
 
 
 def load_config(path, cli_people, cli_repos):
@@ -59,6 +66,18 @@ def load_config(path, cli_people, cli_repos):
     people = [p.strip() for p in cli_people.split(",") if p.strip()] if cli_people else load_people(data)
     repos = cli_repos or (data.get("repos") if isinstance(data, dict) else None) or ["apache/kafka"]
     return people, repos
+
+
+def load_review_requested(path, cli, cli_people):
+    """Logins whose pending review requests are shown on the open page:
+    --review-requested, else "review_requested" in the people file (ignored with --people)."""
+    if cli:
+        return [l.strip() for c in cli for l in c.split(",") if l.strip()]
+    if cli_people:
+        return []
+    with open(path) as f:
+        data = json.load(f)
+    return list(data.get("review_requested") or []) if isinstance(data, dict) else []
 
 
 def load_people(data):
@@ -96,7 +115,7 @@ def owner_scope(repos):
 
 
 def search_string(login, state, since, scope="", role="author"):
-    who = f"reviewed-by:{login}" if role == "reviewer" else f"author:{login}"
+    who = {"reviewer": f"reviewed-by:{login}", "requested": f"{RR}{login}"}.get(role, f"author:{login}")
     q = f"{scope} is:pr {who}".strip()
     if state != "any":
         q += f" is:{state}"
@@ -279,6 +298,37 @@ def fetch(people, repos, state, since, all_repos=False, role="author"):
     return result
 
 
+def fetch_requested(logins, repos, all_repos=False):
+    """{login: open PRs that wait for a review from them}, limited to the configured repos."""
+    wanted = {r.lower() for r in repos}
+    scope = "" if all_repos else owner_scope(repos)
+    out = {}
+    for i in range(0, len(logins), BATCH):
+        out.update(fetch_chunk(logins[i:i + BATCH], "open", None, scope, "requested"))
+    print(f"rate limit after review requests: {QUOTA['requests']} requests cost {QUOTA['cost']} points, "
+          f"{QUOTA['remaining']} left until {QUOTA['resetAt']}", file=sys.stderr)
+    if not all_repos:
+        for login in out:
+            out[login] = [p for p in out[login] if p["repository"]["nameWithOwner"].lower() in wanted]
+    return out
+
+
+def add_requested(result, requested):
+    """Mark the PRs already in result that wait for a review from one of these people, and put
+    the rest (PRs by people outside the list) in a group of their own, keyed RR + login."""
+    listed = {p["url"]: p for prs in result.values() for p in prs}
+    for login, prs in requested.items():
+        extra = []
+        for p in prs:
+            if p["url"] in listed:
+                p = listed[p["url"]]
+            else:
+                extra.append(p)
+            p.setdefault("requestedFrom", []).append(login)
+        if extra:
+            result[RR + login] = extra
+
+
 def submitted(pr):
     """The group owner's own submitted reviews on pr, oldest first (reviewer mode)."""
     nodes = (pr.get("mine") or {}).get("nodes") or []
@@ -429,6 +479,10 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
         b = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
         return max(0, (b - a).days)
 
+    def by(p):
+        pa = (p.get("author") or {}).get("login") or "ghost"
+        return pa, f'<span class="by">by <a href="https://github.com/{e(pa)}" target="_blank">{e(pa)}</a></span> '
+
     sumcols = ('<th data-k="ap" title="PRs where their standing review is an approval">approved</th><th data-k="rp" title="distinct repos">repos</th>' if revmode else
                f'<th data-k="nr">no review</th><th data-k="st" title="no progress for {WAIT_DAYS}+ days">idle ≥{WAIT_DAYS}d</th>' if openmode else
                '<th data-k="rp" title="distinct repos">repos</th><th data-k="ad" title="average days from open to merge">avg days</th>')
@@ -459,9 +513,12 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
             prs = sorted(prs, key=order)
         else:
             prs = sorted(prs, key=lambda p: p["updatedAt"], reverse=True)
+        rr = login.startswith(RR)   # other people's PRs that wait for this person's review
+        href = (f"https://github.com/pulls?q=is%3Apr+is%3Aopen+review-requested%3A{login[len(RR):]}" if rr
+                else f"https://github.com/{login}")
         body.append(
             f'<tr class="grp" id="u-{e(login)}" data-login="{e(login)}"><td colspan="7">'
-            f'<a href="https://github.com/{e(login)}" target="_blank">{e(login)}</a> <small></small> <span class="gstat"></span></td></tr>')
+            f'<a href="{e(href)}" target="_blank">{e(login)}</a> <small></small> <span class="gstat"></span></td></tr>')
         for p in prs:
             lab, cls = review_label(p)
             repo = p["repository"]["nameWithOwner"]
@@ -473,6 +530,10 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
                 stale = p["state"] == "OPEN" and not p["isDraft"] and days_ago(p[stale_key]) >= WAIT_DAYS
             labels = " ".join(f'<span class="lbl">{e(l["name"])}</span>' for l in p["labels"]["nodes"])
             flags, ftext = [], []
+            asked = p.get("requestedFrom") or []
+            for r in asked:
+                flags.append(f'<span class="fl rr" data-rr="{e(r)}" title="waits for a review from {e(r)}; click to show only these">👀 {e(r)}</span>')
+                ftext.append(f"review requested {r}")
             sc = " stale" if stale else ""
             if whose:
                 flags.append(f'<span class="fl wait-r{sc}" title="no progress for {wait} days">⏳ {wait}d</span>')
@@ -504,21 +565,23 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
                 if todo:
                     flags.append('<span class="fl todo" title="still open and not approved by them; click to show only these">● pending</span>')
                     ftext.append("pending")
-                pa = (p.get("author") or {}).get("login") or "ghost"
-                byline = f'<span class="by">by <a href="https://github.com/{e(pa)}" target="_blank">{e(pa)}</a></span> '
+                pa, byline = by(p)
                 ftext.append(pa)
                 ncol = f'<td class="n">{len(subs)}</td>'
                 last = subs[-1]["submittedAt"] if subs else p["updatedAt"]
                 tail = (f'<td class="n">{days_ago(last)}d</td>'
                         f'<td class="n">{days_ago(p["updatedAt"])}d</td>')
             elif openmode:
+                if rr:   # not the group owner's PR: say whose it is
+                    pa, byline = by(p)
+                    ftext.append(pa)
                 tail = (f'<td class="n">{days_ago(p["createdAt"])}d</td>'
                         f'<td class="n">{days_ago(p["updatedAt"])}d</td>')
             else:
                 end = p.get("mergedAt") or p["updatedAt"]
                 tail = f'<td class="n">{days}d</td><td class="n">{days_ago(end)}d</td>'
             body.append(
-                f'<tr class="pr" data-login="{e(login)}" data-repo="{e(repo)}" data-status="{e(lab)}" data-stale="{int(stale)}" data-conflict="{conflict}" data-days="{days}" data-mine="{mv}" data-todo="{todo}" '
+                f'<tr class="pr" data-login="{e(login)}" data-repo="{e(repo)}" data-status="{e(lab)}" data-stale="{int(stale)}" data-conflict="{conflict}" data-days="{days}" data-mine="{mv}" data-todo="{todo}" data-rr="{e(" ".join(asked))}" '
                 f'data-text="{e(login)} {e(repo)} {e(p["title"])} {e(lab)} {e(" ".join(ftext))}">'
                 f'<td class="repo">{e(repo.split("/")[-1])}</td>'
                 f'<td class="num"><a href="{e(p["url"])}" target="_blank">#{p["number"]}</a></td>'
@@ -582,8 +645,8 @@ tr.grp{{scroll-margin-top:var(--thead-h,37px)}}
 .summary{{width:100%}} .summary td:nth-child(n+2),.summary th:nth-child(n+2){{text-align:right}}
 .summary th{{cursor:pointer;user-select:none;white-space:nowrap}} .summary th:hover{{background:var(--head-hover)}} .summary th.on::after{{content:" ↓";color:var(--muted)}} .summary th.on.asc::after{{content:" ↑"}}
 #count{{color:var(--muted)}}
-.prs .st,.prs .mv,.prs .todo{{cursor:pointer}} .prs .st:hover,.prs .mv:hover,.prs .todo:hover{{text-decoration:underline}}
-.todo{{color:var(--info-fg)}}
+.prs .st,.prs .mv,.prs .todo,.prs .rr{{cursor:pointer}} .prs .st:hover,.prs .mv:hover,.prs .todo:hover,.prs .rr:hover{{text-decoration:underline}}
+.todo,.rr{{color:var(--info-fg)}}
 #fchip{{margin:0 0 10px;font-size:12px}} #fchip[hidden]{{display:none}}
 #fchip button{{font:inherit;padding:1px 4px 1px 8px;cursor:pointer;background:var(--info-bg);color:var(--info-fg);border:0;border-radius:10px}}
 .mrepo{{display:none}}
@@ -641,7 +704,7 @@ nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;backgro
   function apply(){{
     var v=q.value.toLowerCase(), repo=sel.value, per={{}}, shown=0;
     rows.forEach(function(r){{
-      var ok=(!repo||r.dataset.repo===repo)&&(!fst||r.dataset[fst.k]===fst.v)&&r.dataset.text.toLowerCase().includes(v);
+      var ok=(!repo||r.dataset.repo===repo)&&(!fst||(fst.k==='rr'?(' '+r.dataset.rr+' ').indexOf(' '+fst.v+' ')>=0:r.dataset[fst.k]===fst.v))&&r.dataset.text.toLowerCase().includes(v);
       r.style.display=ok?'':'none';
       if(!ok) return;
       shown++;
@@ -671,12 +734,12 @@ nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;backgro
       var c=MODE==='review'?'<td>'+(p.ap||'')+'</td><td class="rp">'+p.rp+'</td>'
            :MODE==='open'?'<td>'+(p.nr||'')+'</td><td>'+(p.st||'')+'</td>':'<td class="rp">'+p.rp+'</td><td>'+p.ad+'d</td>';
       return '<tr data-login="'+l+'"><td><a href="#u-'+l+'">'+l+'</a></td><td>'+p.n+'</td>'+c+'</tr>';}}).join('');
-    cnt.textContent=shown+(MODE==='review'?' PRs reviewed by ':' PRs from ')+logins.length+' people';
+    cnt.textContent=shown+(MODE==='review'?' PRs reviewed by ':' PRs from ')+logins.filter(function(l){{return l.indexOf(':')<0;}}).length+' people';
     try{{localStorage.setItem('cprs.repo',repo);}}catch(e){{}}
     curLogin=null; if(thead) spy();   // the list was rebuilt: re-mark who is on screen
   }}
   try{{var saved=localStorage.getItem('cprs.repo');if(saved&&sel.querySelector('option[value="'+saved+'"]'))sel.value=saved;}}catch(e){{}}
-  // click a status badge (or a reviewer's verdict, or "pending") to show only PRs with the same one; click again to clear
+  // click a status badge (or a reviewer's verdict, "pending", or "👀 login") to show only PRs with the same one; click again to clear
   var fst=null, chip=document.getElementById('fchip');
   function setStatus(f){{
     fst=f; chip.hidden=!f;
@@ -685,8 +748,9 @@ nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;backgro
   }}
   chip.addEventListener('click',function(){{setStatus(null);}});
   document.querySelector('.prs').addEventListener('click',function(ev){{
-    var b=ev.target.closest('.st,.mv,.todo'), r=b&&b.closest('tr.pr'); if(!r) return;
+    var b=ev.target.closest('.st,.mv,.todo,.rr'), r=b&&b.closest('tr.pr'); if(!r) return;
     var f=b.classList.contains('todo')?{{k:'todo',v:'1',label:b.textContent}}
+         :b.classList.contains('rr')?{{k:'rr',v:b.dataset.rr,label:b.textContent}}
          :b.classList.contains('mv')?{{k:'mine',v:r.dataset.mine,label:b.textContent}}
          :{{k:'status',v:r.dataset.status,label:b.textContent}};
     setStatus(fst&&fst.k===f.k&&fst.v===f.v?null:f);
@@ -818,6 +882,9 @@ def main():
                     help="repeatable; links between generated pages, e.g. --nav open=index.html --nav 'merged 30d=merged.html'")
     ap.add_argument("--max-age", type=int, default=0, metavar="MIN",
                     help="reuse cached results younger than MIN minutes (0 = always fetch)")
+    ap.add_argument("--review-requested", action="append", metavar="LOGIN",
+                    help='repeatable; on the open page, also show the PRs that wait for a review from LOGIN '
+                         '(default: "review_requested" in the people file)')
     ap.add_argument("--kudos", metavar="FILE",
                     help="kudos.json; show one random line from it in a card under the people table")
     args = ap.parse_args()
@@ -825,11 +892,15 @@ def main():
     people, repos = load_config(args.people_file, args.people, args.repo)
     if not people:
         sys.exit("no people found")
+    asked = (load_review_requested(args.people_file, args.review_requested, args.people)
+             if args.state == "open" and args.role == "author" else [])
 
     # One cache file per query shape, so kafka-only and all-repos runs don't evict each other.
     key = {"people": sorted(p.lower() for p in people), "repos": sorted(repos),
            "state": args.state, "since": args.since, "all_repos": args.all_repos, "role": args.role,
            "v": 2}   # v2: open PRs carry timelineItems; bump when the query shape changes
+    if asked:
+        key["review_requested"] = sorted(a.lower() for a in asked)
     cache_path = os.path.join(args.cache_dir, hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest() + ".json")
     result = None
     if args.max_age > 0 and not args.no_cache:
@@ -844,6 +915,8 @@ def main():
             pass
     if result is None:
         result = fetch(people, repos, args.state, args.since, args.all_repos, args.role)
+        if asked:
+            add_requested(result, fetch_requested(asked, repos, args.all_repos))
         if not args.no_cache:
             os.makedirs(args.cache_dir, exist_ok=True)
             tmp = cache_path + ".tmp"
