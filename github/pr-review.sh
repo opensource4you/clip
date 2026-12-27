@@ -10,6 +10,13 @@
 #   Only the diff context quoted under each inline thread is shortened (see
 #   HUNK_LINES); everything else is complete.
 #
+# A smaller version for pasting into a chat goes to the clipboard: everything
+# above except the full file contents and, for a public repo, the diffs. Whoever
+# reviews it can fetch the code by the SHAs in its header. The diffs are included
+# when the repo is private or when GitHub did not say whether it is. Uses wl-copy
+# (Wayland), xclip (X11) or pbcopy (macOS). Without one of them, or without a
+# display, the script says so and carries on; the exit code does not change.
+#
 # Changes since the last bundle: the PR head recorded in the existing bundle in
 # OUT_DIR is compared with the new head. Commits that only came in from the base
 # branch (a merge of trunk, a rebase) are left out. Running the script again
@@ -41,12 +48,13 @@
 # Side effects (same as the manual workflow): the working tree is hard-reset,
 # untracked files are removed, <base-branch> is forced to match upstream, and
 # the PR changes are left UNSTAGED in the working tree when the script exits.
-# On merge conflict the bundle is still written: it lists the conflicted files and
-# shows the PR against its own merge base instead of the latest base branch. The
-# merge is aborted, so the working tree is plain <base-branch> WITHOUT the PR, and
-# the script exits 1 so that a chained test command does not run on it. If git
-# refuses to start the merge at all, the script prints git's own error, writes no
-# bundle and exits 1.
+# The clipboard is overwritten.
+# On merge conflict the bundle is still written and the smaller version copied:
+# both list the conflicted files and show the PR against its own merge base
+# instead of the latest base branch. The merge is aborted, so the working tree is
+# plain <base-branch> WITHOUT the PR, and the script exits 1 so that a chained
+# test command does not run on it. If git refuses to start the merge at all, the
+# script prints git's own error, writes no bundle, copies nothing and exits 1.
 
 set -euo pipefail
 
@@ -144,13 +152,14 @@ pr_diff() {
 }
 
 # ---- PR description + discussion from the GitHub API (needs python3) -------
+# $1: file that gets "public" or "private"; stays empty if GitHub did not say.
 pr_discussion() {
   if ! command -v python3 >/dev/null 2>&1; then
     echo "## PR description"; echo
     echo "_(python3 not found; PR description and discussion skipped)_"; echo
     return
   fi
-  python3 - "$REPO_SLUG" "$PR_NUMBER" <<'PY'
+  python3 - "$REPO_SLUG" "$PR_NUMBER" "$1" <<'PY'
 import json, os, re, sys, urllib.request
 
 slug, num = sys.argv[1], sys.argv[2]
@@ -354,6 +363,10 @@ def ci_checks(sha):
 print("## PR description\n")
 try:
     pr = get(f"/repos/{slug}/pulls/{num}")
+    private = ((pr.get("base") or {}).get("repo") or {}).get("private")
+    if isinstance(private, bool):
+        with open(sys.argv[3], "w") as out:
+            out.write("private" if private else "public")
     comments = get(f"/repos/{slug}/issues/{num}/comments", True)
     reviews = get(f"/repos/{slug}/pulls/{num}/reviews", True)
     rcomments = get(f"/repos/{slug}/pulls/{num}/comments", True)
@@ -459,8 +472,9 @@ BUNDLE="$OUT_DIR/$REPO_NAME-pr-$PR_NUMBER.md"
 # Written next to the bundle and moved over it at the end, so an interrupted run
 # does not lose the PR head recorded in the old one.
 BUNDLE_TMP="$BUNDLE.tmp"
-FILE_TMP="$(mktemp)"
-trap 'rm -f "$BUNDLE_TMP" "$FILE_TMP"' EXIT
+TMP_DIR="$(mktemp -d)"
+FILE_TMP="$TMP_DIR/file"
+trap 'rm -rf "$BUNDLE_TMP" "$TMP_DIR"' EXIT
 
 # PREV_SHA is the head to compare with: the head of the last bundle or, when that
 # is still the current head, the one the last bundle was compared with. Only the
@@ -484,6 +498,7 @@ fi
 # What the author changed between PREV_SHA and the current head. The old head is
 # first merged with the new head's merge base, so commits that only came in from
 # the base branch are on both sides and drop out of the diff.
+# $1: "yes" to include the diff, "no" for the commit list only.
 changes_since_last() {
   [ -n "$PREV_SHA$SAME_HEAD_TIME" ] || return 0
   echo "## Changes since the last bundle"
@@ -528,6 +543,7 @@ changes_since_last() {
     echo
     return 0
   fi
+  [ "$1" = yes ] || return 0
   echo "Changes that only came from \`$MAIN\` are left out."
   if [ -n "$old_conflicts" ]; then
     echo "The old head conflicts with \`$MAIN\` in these files, so their old side below has conflict markers and the diff includes how the author resolved them:"
@@ -568,11 +584,15 @@ lang_of() {
   esac
 }
 
-echo "==> Writing $BUNDLE"
-{
-  echo "# PR #$PR_NUMBER review bundle ($REPO_SLUG)"
+# $1: "bundle" for the file in OUT_DIR, "clipboard" for the smaller version.
+write_header() {
+  if [ "$1" = bundle ]; then
+    echo "# PR #$PR_NUMBER review bundle ($REPO_SLUG)"
+  else
+    echo "# PR #$PR_NUMBER review summary ($REPO_SLUG)"
+  fi
   echo
-  echo "- Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "- Generated: $GENERATED"
   echo "- Base branch: \`$MAIN\` @ \`$BASE_SHA\`"
   echo "- PR head: \`$PR_SHA\`"
   echo "- Merge base: \`$MERGE_BASE\` (PR is $BEHIND commit(s) behind \`$MAIN\`)"
@@ -581,22 +601,46 @@ echo "==> Writing $BUNDLE"
   fi
   if [ -z "$CONFLICTS" ]; then
     echo "- Merge status: clean"
-    echo
-    echo "The diff and file contents below are the PR merged onto the latest \`$MAIN\`, not the PR's own base commit."
   else
     echo "- Merge status: CONFLICT with the latest \`$MAIN\`"
-    echo
-    echo "The diff and file contents below are the PR at its own head against its merge base, because it does not merge onto the latest \`$MAIN\`. Conflicted files:"
+  fi
+  local shown="diff and file contents below are"
+  if [ "$1" = clipboard ]; then
+    shown="diff below is"
+    if [ "$CLIP_DIFF" = yes ]; then
+      echo "- Diff: included ($([ "$VISIBILITY" = private ] && echo "private repo" || echo "GitHub did not say whether the repo is public")). Full file contents are not."
+    else
+      echo "- Diff: NOT included (public repo). Get the same code with \`git fetch https://github.com/$REPO_SLUG $BASE_SHA $PR_SHA\`; \`pull/$PR_NUMBER/head\` is the PR's current head, which may be newer."
+    fi
+  fi
+  echo
+  if [ "$1" = clipboard ] && [ "$CLIP_DIFF" = no ]; then
+    if [ -n "$CONFLICTS" ]; then
+      echo "The PR does not merge onto the latest \`$MAIN\`. Conflicted files:"
+    else
+      return 0
+    fi
+  elif [ -z "$CONFLICTS" ]; then
+    echo "The $shown the PR merged onto the latest \`$MAIN\`, not the PR's own base commit."
+  else
+    echo "The $shown the PR at its own head against its merge base, because it does not merge onto the latest \`$MAIN\`. Conflicted files:"
+  fi
+  if [ -n "$CONFLICTS" ]; then
     echo
     printf '%s\n' "$CONFLICTS" | sed 's/.*/- `&`/'
   fi
   echo
-  pr_discussion
+}
+
+# The part that the bundle and the clipboard version share, after the header.
+# $1: "yes" to include the diffs.
+write_body() {
+  cat "$TMP_DIR/discussion"
   echo "## Commits in PR"
   echo
   echo "${COMMITS:-_(none)_}"
   echo
-  changes_since_last
+  changes_since_last "$1"
   echo "## Changed files"
   echo
   echo '```'
@@ -604,12 +648,63 @@ echo "==> Writing $BUNDLE"
   pr_diff --stat=10000
   echo '```'
   echo
+  [ "$1" = yes ] || return 0
   echo "## Diff"
   echo
   echo '````diff'
   pr_diff
   echo '````'
   echo
+}
+
+# Copy file $1 to the clipboard. Sets CLIP_ERROR and returns 1 if that failed.
+copy_to_clipboard() {
+  local tool rc cmd limit=()
+  CLIP_ERROR=""
+  # wl-copy can wait forever for a compositor that does not answer.
+  if command -v timeout >/dev/null 2>&1; then limit=(timeout 10); fi
+  for tool in wl-copy xclip pbcopy; do
+    case "$tool" in
+      # Without a type wl-copy guesses one, and markdown can be taken for a diff or HTML.
+      wl-copy) [ -n "${WAYLAND_DISPLAY:-}" ] || continue; cmd=(wl-copy --type text/plain) ;;
+      xclip)   [ -n "${DISPLAY:-}" ] || continue; cmd=(xclip -selection clipboard -in) ;;
+      pbcopy)  cmd=(env LC_CTYPE=UTF-8 pbcopy) ;;
+    esac
+    command -v "$tool" >/dev/null 2>&1 || continue
+    # wl-copy and xclip leave a process behind that serves the clipboard. It must
+    # not hold our stdout or stderr, or `pr-review.sh ... | tee log` never ends.
+    rc=0
+    ${limit[@]+"${limit[@]}"} "${cmd[@]}" < "$1" > /dev/null 2> "$TMP_DIR/clip-error" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    if [ "$rc" -eq 124 ]; then
+      CLIP_ERROR="$tool did not answer within 10 seconds"
+    else
+      CLIP_ERROR="$tool failed: $(sed -n 1p "$TMP_DIR/clip-error")"
+    fi
+  done
+  if [ -n "$CLIP_ERROR" ]; then
+    :
+  elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    CLIP_ERROR="wl-copy not found; on Fedora: sudo dnf install wl-clipboard"
+  elif [ -n "${DISPLAY:-}" ]; then
+    CLIP_ERROR="xclip not found; on Fedora: sudo dnf install xclip"
+  else
+    CLIP_ERROR="no graphical session"
+  fi
+  return 1
+}
+
+echo "==> Writing $BUNDLE"
+GENERATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+: > "$TMP_DIR/visibility"
+pr_discussion "$TMP_DIR/visibility" > "$TMP_DIR/discussion"
+VISIBILITY="$(cat "$TMP_DIR/visibility")"
+CLIP_DIFF=yes
+if [ "$VISIBILITY" = public ]; then CLIP_DIFF=no; fi
+
+{
+  write_header bundle
+  write_body yes
   echo "## Full contents of modified files ($([ -z "$CONFLICTS" ] && echo post-merge || echo "at the PR head"))"
   echo
   echo "_Added files are omitted here since the diff already contains them in full. Deleted and binary files are omitted. All other files are included in full._"
@@ -639,6 +734,14 @@ echo "==> Writing $BUNDLE"
 } > "$BUNDLE_TMP"
 mv "$BUNDLE_TMP" "$BUNDLE"
 
+CLIP_TMP="$TMP_DIR/clipboard.md"
+{ write_header clipboard; write_body "$CLIP_DIFF"; } > "$CLIP_TMP"
+if copy_to_clipboard "$CLIP_TMP"; then
+  CLIP_RESULT="copied, $(( ($(wc -c < "$CLIP_TMP") + 1023) / 1024 ))K, $([ "$CLIP_DIFF" = yes ] && echo "with the diff" || echo "without the diff (public repo)")"
+else
+  CLIP_RESULT="NOT copied ($CLIP_ERROR)"
+fi
+
 # ---- Leave the repo in the same state as the manual workflow ---------------
 git reset -q >/dev/null 2>&1 || true
 git branch -D "$PR_NUMBER" >/dev/null
@@ -648,6 +751,8 @@ echo "==> Done"
 echo "    bundle : $BUNDLE ($(du -h "$BUNDLE" | cut -f1))"
 if [ -n "$CONFLICTS" ]; then
   echo "    working tree: plain $MAIN, WITHOUT the PR (it conflicts; ask the author to rebase)"
+  echo "    clipboard: $CLIP_RESULT"
   exit 1
 fi
 echo "    working tree: PR changes left unstaged on $MAIN"
+echo "    clipboard: $CLIP_RESULT"
