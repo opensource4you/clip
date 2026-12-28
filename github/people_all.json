@@ -190,6 +190,7 @@
     "apache/yunikorn-scheduler-interface",
     "apache/yunikorn-web",
     "apache/yunikorn-site",
+    "apache/luovell",
     "kubernetes/kubernetes",
     "kubernetes-sigs/kubespray",
     "kubernetes-sigs/kueue",
