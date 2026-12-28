@@ -203,6 +203,7 @@
     "ray-project/ray",
     "kuberay-project/kuberay",
     "sgl-project/sglang",
+    "vllm-project/vllm",
     "cruise-control-for-kafka/cruise-control"
   ]
 }
