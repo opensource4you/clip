@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""把 run_tests.sh 的輸出整理成 Markdown（給 GITHUB_STEP_SUMMARY 用）。
+"""把 run_tests.sh 的輸出整理成摘要。
 
-用法: summary.py <輸出目錄>
+用法:
+  summary.py <輸出目錄>          Markdown，給 GITHUB_STEP_SUMMARY 用
+  summary.py --text <輸出目錄>   純文字，給 test-comet.sh 在終端機上印
 
 列出每組的結果和時間、失敗的測試，以及整個過程最高的記憶體和磁碟用量。
-Spark (sbt) 和 Iceberg (Gradle) 的報告都是 JUnit XML，讀法一樣。
+Spark (sbt)、Iceberg (Gradle) 和 Comet (Maven) 的報告都是 JUnit XML，讀法一樣。Rust 沒有報告，從 cargo nextest 的 log 讀。
 """
 import pathlib
 import re
@@ -43,13 +45,14 @@ def read_reports(folder):
     return ran, failures
 
 
-def rerun(group):
-    """在自己電腦上重跑這一組的指令。"""
-    if group.startswith("spark-sql-"):
-        return f"dev/local-ci.sh spark {group.removeprefix('spark-sql-')}"
-    if group.startswith("iceberg-"):
-        return f"dev/local-ci.sh iceberg {group.removeprefix('iceberg-')}"
-    return ""
+def read_group(out, group):
+    if group != "rust":
+        return read_reports(out / "reports" / group)
+    path = out / "logs" / "rust.log"
+    log = re.sub(r"\x1b\[[0-9;]*m", "", path.read_text(errors="replace")) if path.is_file() else ""
+    # 失敗的測試在執行當下和最後的總結各印一次
+    failed = dict.fromkeys(re.findall(r"^ +(?:FAIL|SIG\w+|TIMEOUT) \[[^]]*\] +(?:\([ \d/]+\) +)?(\S+) (.+)$", log, re.M))
+    return sum(map(int, re.findall(r"^ +Summary \[[^]]*\] +(?:\d+/)?(\d+) tests? run", log, re.M))), [(*f, "") for f in failed]
 
 
 def tail(path, lines=40):
@@ -59,9 +62,24 @@ def tail(path, lines=40):
     return re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(text)).replace("```", "'''")
 
 
-def main(out):
-    out = pathlib.Path(out)
-    status = [line.split("\t") for line in (out / "status.tsv").read_text().splitlines()] if (out / "status.tsv").is_file() else []
+def rows_of(path):
+    return [line.split("\t") for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def text(out):
+    for group, result, seconds in sorted(rows_of(out / "status.tsv"), key=lambda r: (r[1] != "failed", r[0])):
+        ran, bad = read_group(out, group)
+        print(f"{'❌' if result == 'failed' else '✅'} {group}：{int(seconds) / 60:.0f} 分鐘，{ran} 個測試，失敗 {len(bad)}")
+        for suite, name, _ in bad[:20]:
+            print(f"     {suite} > {' '.join(name.split())[:160]}")
+        if len(bad) > 20:
+            print(f"     還有 {len(bad) - 20} 個，見 {'logs/rust.log' if group == 'rust' else f'reports/{group}/'}")
+        if result == "failed" and not bad:
+            print(f"     沒有失敗的測試，可能是編譯失敗或測試 JVM 掛掉，見 logs/{group}.log")
+
+
+def markdown(out):
+    status = rows_of(out / "status.tsv")
     if not status:
         print("\n測試還沒開始就停了，原因看 log。")
         return
@@ -70,7 +88,7 @@ def main(out):
     print("\n| 組 | 結果 | 分鐘 | 測試數 | 失敗 |\n|---|---|---|---|---|")
     failures, silent = [], []
     for group, result, seconds in status:
-        ran, bad = read_reports(out / "reports" / group)
+        ran, bad = read_group(out, group)
         failures += [(group, *b) for b in bad]
         if result == "failed" and not bad:
             silent.append(group)
@@ -86,11 +104,12 @@ def main(out):
     for group in silent:
         print(f"\n### {group} 失敗，但沒有失敗的測試\n\n可能是編譯失敗或測試 JVM 掛掉。log 最後幾行：\n\n```\n{tail(out / 'logs' / (group + '.log'))}\n```")
 
-    commands = [c for g, r, _ in status if r == "failed" and (c := rerun(g))]
-    if commands:
-        print("\n在自己電腦上重跑：\n\n```\n" + "\n".join(commands) + "\n```")
+    failed = [g.removeprefix("spark-sql-") for g, r, _ in status if r == "failed" and not g.startswith("prepare-")]
+    if failed:
+        print("\n在自己電腦上重跑（[test-comet](https://github.com/opensource4you/clip/tree/main/comet)）：\n\n```\n"
+              f"test-comet.sh -t {','.join(failed)}\n```")
 
-    rows = [line.split("\t") for line in (out / "usage.tsv").read_text().splitlines()] if (out / "usage.tsv").is_file() else []
+    rows = rows_of(out / "usage.tsv")
     if rows:
         print("\n<details><summary>機器用量</summary>\n\n| 階段 | 分鐘 | 記憶體最高 (GB) | 磁碟最高 (GB) | CPU 平均 |\n|---|---|---|---|---|")
         for phase, label in (("prepare", "準備"), ("test", "測試")):
@@ -102,6 +121,7 @@ def main(out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    args = [a for a in sys.argv[1:] if a != "--text"]
+    if len(args) != 1:
         sys.exit(__doc__)
-    main(sys.argv[1])
+    (text if "--text" in sys.argv else markdown)(pathlib.Path(args[0]))

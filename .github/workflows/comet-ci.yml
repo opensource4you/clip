@@ -1,6 +1,6 @@
-# 跑 Apache DataFusion Comet 的 Spark SQL 和 Iceberg 測試，貢獻者不用在自己的 fork 等。
-# 內容照 Comet 自己的 dev/local-ci.sh（跟官方 CI 用同樣的版本、分組和參數），所以 Comet 換 Spark 或 Iceberg 版本時這裡不用改。
-# 只包含 Spark SQL 和 Iceberg。Linux build、Rust 測試、TPC-H/TPC-DS 和 Comet 自己的測試不在裡面，那些還是看 fork 的 CI。
+# 跑 Apache DataFusion Comet 在 PR 上的測試，貢獻者不用在自己的 fork 等：Rust、Comet 自己的測試、Spark SQL 和 Iceberg。
+# 版本、分組和參數都從要測的那個分支讀（dev/local-ci.sh 和官方的 workflow），所以 Comet 改測試時這裡不用改。
+# 格式檢查和 TPC-H、TPC-DS 不在裡面，那些還是看 fork 的 CI。
 # 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
 # 機器規格見 .github/self-hosted-runner.md
 # 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
@@ -18,9 +18,9 @@ on:
         description: 分支、tag 或 commit SHA
         default: main
       suite:
-        description: 要跑哪一塊（all 是 Spark SQL 加 Iceberg，跟官方在 PR 上跑的一樣）
+        description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試）
         type: choice
-        options: [all, spark, iceberg]
+        options: [all, rust, comet, spark, iceberg]
         default: all
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q \
-            git jq build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
+            git jq rsync python3-yaml python3-dev python3-venv build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 

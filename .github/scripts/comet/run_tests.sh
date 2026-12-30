@@ -1,35 +1,98 @@
 #!/bin/bash
-# 在一台機器上同時跑 Comet 的 Spark SQL 和 Iceberg 測試，照 Comet 自己的 dev/local-ci.sh。
+# 跑 Comet 在 PR 上的測試：Rust、Comet 自己的測試、Spark SQL 和 Iceberg。
+# comet-ci workflow 和 comet/test-comet.sh 都用這支。
 #
-# 用法: run_tests.sh <comet 目錄> <輸出目錄> <all|spark|iceberg>
-#   需要 JAVA_HOME (JDK 17)、cargo、protoc、clang。版本和分組都由 local-ci.sh 從該分支的 ci.yml 讀，這裡不寫死。
+# 用法: run_tests.sh <comet 目錄> <輸出目錄> <要跑的組>...
+#   all        下面四種都跑，跟官方在 PR 上跑的一樣 (不含格式檢查和 TPC-H、TPC-DS)
+#   rust       Rust 的 clippy 和測試
+#   comet      Comet 自己的 Scala 測試
+#   spark      Spark SQL 的 catalyst 和 sql_core
+#   iceberg    Iceberg 的測試
+#   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、iceberg-runtime ...
+#   list       印出有哪些組就結束
+#
+# 環境變數:
+#   JAVA_HOME          JDK 17。另外要有 cargo、protoc、clang、python3-yaml
+#   COMET_CI_WORK      放原始碼和編譯結果的地方 (預設 ./comet-ci-work)，留著的話下次只編譯有改的
+#   COMET_CI_PARALLEL  同時跑幾組，0 是全部一起跑 (預設 0)
+#   COMET_CI_TZ        進度的時間用哪個時區 (預設 UTC)，不影響測試
+#   COMET_CI_USAGE     1 就記錄機器用量，整台機器只跑這個時才有意義 (預設 1)
 #
 # 輸出目錄裡會有:
 #   status.tsv     每組一行: 名稱、passed/failed、秒數
 #   usage.tsv      每 5 秒一行: 時間、階段、記憶體 (MB)、磁碟 (GB)、CPU (%)
 #   logs/          每組的完整 log
-#   reports/       每組的 JUnit XML
+#   reports/       每組的 JUnit XML (rust 沒有，看 log)
 #
 # 有任何一組失敗時 exit code 是 1。
 #
-# 跟 local-ci.sh 不同的地方只有 Iceberg：它一組跑完才跑下一組，大機器會閒著。
-# 這裡先準備好一份，每組各複製一份同時跑，跟官方 CI 每組各用一台機器的意思一樣。
+# 版本、分組和參數都從該分支讀，這裡不寫死：Spark SQL 和 Iceberg 用它的 dev/local-ci.sh，
+# Rust 和 Comet 自己的測試用 pr_build.py 讀官方的 workflow。
+# local-ci.sh 的 Iceberg 是一組跑完才跑下一組，大機器會閒著，所以這裡只用它來準備和跑「一組」，
+# 同時跑幾組由這裡決定。同時跑時每組各複製一份編譯好的原始碼，跟官方 CI 每組各用一台機器的意思一樣。
 set -uo pipefail
 
-comet=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); suite=$3
+[ $# -ge 3 ] || { sed -n '2,/^set /p' "$0" | sed '/^set /d; s/^# \{0,1\}//'; exit 2; }
+comet=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); shift 2
+here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 work=${COMET_CI_WORK:-$PWD/comet-ci-work}
+parallel=${COMET_CI_PARALLEL:-0}
+
+say() { printf '\n=== %s %s\n' "$(TZ=${COMET_CI_TZ:-UTC0} date +%H:%M:%S)" "$*"; }
+
+# --- 要跑哪些組 -------------------------------------------------------------
+
+config=$(cd "$comet" && python3 dev/ci/local-ci-config.py --print) || { echo "::error::讀不到 Comet 的 CI 設定"; exit 1; }
+# sql_hive 官方在合併前才跑，PR 上不跑，這裡也不跑
+mapfile -t rows < <(jq -r '.rows[] | select(startswith("sql_hive") | not)' <<< "$config")
+own=$(cd "$comet" && python3 "$here/pr_build.py" list) || { echo "::error::讀不到 Comet 的 pr_build_linux.yml"; exit 1; }
+mapfile -t own <<< "$own"
+iceberg=(iceberg-extensions iceberg-runtime)
+for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
+known=("${own[@]}" "${rows[@]}" "${iceberg[@]}")
+
+groups=()
+add() {
+    local g
+    for g in "$@"; do [[ " ${groups[*]} " == *" $g "* ]] || groups+=("$g"); done
+}
+for want in "$@"; do
+    case "$want" in
+        list)    printf '%s\n' "${known[@]}"; exit 0 ;;
+        all)     add "${known[@]}" ;;
+        comet)   add "${own[@]:1}" ;;
+        spark)   add "${rows[@]}" ;;
+        iceberg) add "${iceberg[@]}" ;;
+        *)
+            want=${want#spark-sql-}
+            if [[ " ${known[*]} " != *" $want "* ]]; then
+                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg ${known[*]}"
+                exit 1
+            fi
+            add "$want" ;;
+    esac
+done
+spark_groups=() iceberg_groups=() comet_groups=()
+for g in "${groups[@]}"; do
+    case "$g" in
+        rust) ;;
+        comet-*) comet_groups+=("$g") ;;
+        iceberg-*) iceberg_groups+=("$g") ;;
+        *) spark_groups+=("$g") ;;
+    esac
+done
+if [ "$parallel" -eq 0 ] || [ "$parallel" -gt ${#groups[@]} ]; then parallel=${#groups[@]}; fi
+
 mkdir -p "$work" "$out/logs" "$out/reports"
 work=$(realpath "$work")
 : > "$out/status.tsv"
-: > "$out/usage.tsv"
 
 # 官方 CI 用的編譯參數 (.github/workflows/spark_sql_test_reusable.yml)
 export RUSTFLAGS="-Ctarget-cpu=x86-64-v3 -Clink-arg=-fuse-ld=bfd" RUST_BACKTRACE=1
 export COMET_LOCAL_CI_HOME="$work/base"
 
-say() { printf '\n=== %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+# --- 機器用量，決定機器大小用 ----------------------------------------------
 
-# 決定機器大小用的紀錄
 echo prepare > "$work/phase"
 usage() {
     local a b idle total pidle=0 ptotal=0
@@ -38,33 +101,44 @@ usage() {
         # shellcheck disable=SC2206  # 就是要照空白切開
         b=($a); idle=$(( b[3] + b[4] )); total=0
         for a in "${b[@]:0:8}"; do total=$(( total + a )); done
-        printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cat "$work/phase")" \
+        [ "$ptotal" -gt 0 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cat "$work/phase")" \
             "$(free -m | awk '/^Mem:/{print $2-$7}')" "$(df -BG --output=used "$work" | tail -1 | tr -dc 0-9)" \
             "$(( 100 - 100 * (idle - pidle) / (total - ptotal > 0 ? total - ptotal : 1) ))" >> "$out/usage.tsv"
         pidle=$idle; ptotal=$total
     done
 }
-usage & usage_pid=$!
-trap 'kill "$usage_pid" 2>/dev/null' EXIT
+if [ "${COMET_CI_USAGE:-1}" = 1 ]; then
+    : > "$out/usage.tsv"
+    usage & usage_pid=$!
+    trap 'kill "$usage_pid" 2>/dev/null' EXIT
+fi
 
 # --- 準備 -------------------------------------------------------------------
 
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
-# 對不到兩個地方表示它改過了，要回來看這裡
+# 對不到兩個地方表示它改過了，要回來看這裡。
+# 另外加一個 comet：把 Comet 和它的測試編譯好，用自己的 Maven repo，因為 sbt 和 Gradle 用的那份後面會被清理
 prepare_sh="$comet/dev/.clip-local-ci-prepare.sh"
 sed '/^ *ok "prepare took /a\    exit 0' "$comet/dev/local-ci.sh" > "$prepare_sh"
 if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '^    exit 0$')" -ne 2 ]; then
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
+maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
+sed -i "/^\[ \$# -ge 1 \] || usage/i\\
+if [ \"\${1:-}\" = comet ]; then\\
+  setup_jdk 17; build_native; export MAVEN_ARGS=\"-Dmaven.repo.local=$work/m2\"\\
+  install_comet $maven_opts; exit 0\\
+fi" "$prepare_sh"
+grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || { echo "::error::dev/local-ci.sh 的結尾跟預期的不一樣，要更新 run_tests.sh"; exit 1; }
 
-# 每台 VM 都是全新的，依賴全部重新下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
+# 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
 prepare() {
     local log="$out/logs/prepare-$1.log" attempt
     for attempt in 1 2 3; do
         say "準備 $1 (第 $attempt 次)"
         bash "$prepare_sh" "$@" 2>&1 | tee "$log" && return 0
-        grep -qE 'could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|could not download|spurious network error|status code: (429|5[0-9][0-9])' "$log" || break
+        grep -qE 'could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|could not download|Failed to fetch|spurious network error|status code: (429|5[0-9][0-9])' "$log" || break
         sleep $(( attempt * 20 ))
     done
     echo "::error::準備 $1 失敗，還沒開始測試"
@@ -72,84 +146,91 @@ prepare() {
     exit 1
 }
 
-# catalyst 和 sql_core，跟官方 PR 測試一樣。sql_hive 官方在合併前才跑，這裡不跑
-spark_target=core
 # Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
-[ "$suite" = spark ] || prepare iceberg
-[ "$suite" = iceberg ] || prepare spark "$spark_target"
+[ ${#comet_groups[@]} -eq 0 ] || prepare comet
+[ ${#iceberg_groups[@]} -eq 0 ] || prepare iceberg
+[ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
 
 # --- 測試 -------------------------------------------------------------------
 
-echo test > "$work/phase"
-export SKIP_PREPARE=1
-pids=()
-
-if [ "$suite" != spark ]; then
-    shards=$(python3 "$comet/dev/ci/local-ci-config.py" --print | jq -r .iceberg_shards)
-    targets=(extensions runtime)
-    for (( i = 1; i <= shards; i++ )); do targets+=("shard-$i"); done
-    for t in "${targets[@]}"; do
-        mkdir -p "$work/iceberg-$t"
-        cp -a --reflink=auto "$work"/base/apache-iceberg-* "$work/iceberg-$t/" || exit 1
-    done
-    for t in "${targets[@]}"; do
-        (
-            start=$SECONDS result=passed
-            COMET_LOCAL_CI_HOME="$work/iceberg-$t" bash "$comet/dev/local-ci.sh" iceberg "$t" \
-                > "$out/logs/iceberg-$t.log" 2>&1 || result=failed
-            printf 'iceberg-%s\t%s\t%s\n' "$t" "$result" $(( SECONDS - start )) >> "$out/status.tsv"
-            say "iceberg-$t $result，$(( (SECONDS - start) / 60 )) 分鐘"
-        ) &
-        pids+=($!)
-    done
-    say "Iceberg 開始: ${targets[*]}"
-fi
-
-if [ "$suite" != iceberg ]; then
-    # 各組的 log 由 local-ci.sh 寫在 logs-spark-<版本>/，這裡印的是它的進度
-    (
-        bash "$comet/dev/local-ci.sh" spark "$spark_target" 2>&1 | tee "$out/logs/spark.log"
-        # "[local-ci] spark-sql-<名稱> passed in 1h 05m 12s"
-        sed 's/\x1b\[[0-9;]*m//g' "$out/logs/spark.log" | awk '
-            $1 == "[local-ci]" && $2 ~ /^spark-sql-/ && ($3 == "passed" || $3 == "failed") && $4 == "in" {
-                s = 0
-                for (i = 5; i <= NF; i++) {
-                    v = $i + 0
-                    if ($i ~ /h/) s += v * 3600; else if ($i ~ /m/) s += v * 60; else if ($i ~ /s/) { s += v; break }
-                }
-                printf "%s\t%s\t%d\n", $2, $3, s
-            }' >> "$out/status.tsv"
-    ) &
-    pids+=($!)
-fi
-wait "${pids[@]}"
-
-# --- 收結果 -----------------------------------------------------------------
-
-echo collect > "$work/phase"
-shopt -s nullglob
-# <樹> <名稱>：把樹裡的 JUnit XML 收到 reports/<名稱>/
-collect() {
-    mkdir -p "$out/reports/$2"
-    find "$1" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' \) \
-        -exec cp -t "$out/reports/$2" {} +
+# Rust 和 Comet 自己的測試。官方的步驟會 apt-get 裝東西，不是 root 時要加 sudo
+run_own_group() {
+    local g=$1 tree=$2
+    mkdir -p "$tree" "$work/bin"
+    export MAVEN_ARGS="-Dmaven.repo.local=$work/m2"
+    if [ "$g" = rust ]; then
+        # 這份留著，裡面有 debug 版的編譯結果，下次只編譯有改的。編譯時產生的檔案都在 .gitignore 裡，不要動
+        rsync -a --delete --filter=':- .gitignore' "$comet/" "$tree/" || return 1
+        export MAVEN_ARGS="-Dmaven.repo.local=$work/rust/m2"
+        export RUSTFLAGS="-Clink-arg=-fuse-ld=bfd"
+    elif [ "$tree" != "$comet" ]; then
+        rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
+        # 每組自己一份 Maven repo，同時 install 才不會互相蓋到。maven.repo.local.tail 不能用，flatten plugin 看不懂
+        mkdir -p "$tree/native/target/release"
+        cp "$comet/native/target/release/"lib*comet* "$tree/native/target/release/" || return 1
+        cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
+        export MAVEN_ARGS="-Dmaven.repo.local=$tree/.clip-m2"
+    fi
+    # shellcheck disable=SC2016  # 寫進檔案，執行時才展開
+    printf '#!/bin/bash\n[ "$(id -u)" = 0 ] || exec sudo /usr/bin/apt-get -o DPkg::Lock::Timeout=300 "$@"\nexec /usr/bin/apt-get -o DPkg::Lock::Timeout=300 "$@"\n' > "$work/bin/apt-get.$g"
+    chmod +x "$work/bin/apt-get.$g"; mv "$work/bin/apt-get.$g" "$work/bin/apt-get"
+    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$work/steps-$g.sh" && PATH="$work/bin:$PATH" bash "$work/steps-$g.sh"
 }
-for log in "$work"/base/logs-spark-*/*.log; do
-    name=$(basename "$log" .log)
-    cp "$log" "$out/logs/spark-sql-$name.log"
-    for tree in "$work"/base/apache-spark-*-"$name"; do
-        collect "$tree" "spark-sql-$name"
-        # Spark 測試裡的 log4j 輸出很大，失敗才留
-        if grep -q "^spark-sql-$name	failed" "$out/status.tsv"; then
-            find "$tree" -path '*/target/unit-tests.log' -exec gzip -c {} + > "$out/logs/spark-sql-$name.unit-tests.log.gz"
-        fi
-    done
-    # local-ci.sh 自己中途掛掉時不會印結果，不能當成通過
-    grep -q "^spark-sql-$name	" "$out/status.tsv" || printf 'spark-sql-%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
-done
-for tree in "$work"/iceberg-*/; do collect "$tree" "$(basename "$tree")"; done
-if [ "$suite" != iceberg ] && ! grep -q '^spark-sql-' "$out/status.tsv"; then
-    printf 'spark-sql\tfailed\t0\n' >> "$out/status.tsv"
-fi
 
-! grep -q '	failed	' "$out/status.tsv"
+# 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份
+run_group() {
+    local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result=passed tree marker
+    case "$g" in
+        rust | comet-*) what=own ;;
+        iceberg-*) what=iceberg target=${g#iceberg-} ;;
+        *) what=spark target=$g name=spark-sql-$g ;;
+    esac
+    [ "$parallel" -gt 1 ] && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
+    if [ $what = own ]; then
+        tree=${temp:-$comet}; [ "$g" = rust ] && tree="$work/rust/comet"
+    elif [ -n "$temp" ]; then
+        home=$temp
+        if ! cp -a --reflink=auto "$work/base/apache-$what"-* "$home/"; then
+            echo "複製原始碼失敗，磁碟可能滿了" | tee "$out/logs/$name.log"
+            printf '%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
+            return
+        fi
+    fi
+    marker=$(mktemp)
+    if [ $what = own ]; then
+        ( run_own_group "$g" "$tree" ) > "$out/logs/$name.log" 2>&1 || result=failed
+    else
+        SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" bash "$comet/dev/local-ci.sh" "$what" "$target" \
+            > "$out/logs/$name.log" 2>&1 || result=failed
+    fi
+    mkdir -p "$out/reports/$name"
+    [ $what = own ] || tree=$(echo "$home/apache-$what"-*)
+    find "$tree" -newer "$marker" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' -o -path '*/target/surefire-reports/TEST-*.xml' \) \
+        -exec cp -t "$out/reports/$name" {} +
+    # Spark 測試裡的 log4j 輸出很大，失敗才留
+    if [ "$what" != iceberg ] && [ "$result" = failed ]; then
+        find "$tree" -newer "$marker" -path '*/target/unit-tests.log' -exec gzip -c {} + > "$out/logs/$name.unit-tests.log.gz"
+    fi
+    rm -f "$marker"
+    [ -z "$temp" ] || rm -rf "$temp"
+    printf '%s\t%s\t%s\n' "$name" "$result" $(( SECONDS - start )) >> "$out/status.tsv"
+    say "$name $([ $result = passed ] && echo ✅ 通過 || echo ❌ 失敗)，$(( (SECONDS - start + 30) / 60 )) 分鐘"
+}
+
+echo test > "$work/phase"
+say "開始測試，同時跑 $parallel 組，共 ${#groups[@]} 組: ${groups[*]}"
+echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
+declare -A running=()
+for g in "${groups[@]}"; do
+    # usage 也是背景工作，不能用不帶參數的 wait -n
+    while [ "${#running[@]}" -ge "$parallel" ]; do
+        wait -n -p done_pid "${!running[@]}"
+        unset "running[$done_pid]"
+    done
+    run_group "$g" &
+    running[$!]=$g
+done
+wait "${!running[@]}"
+echo collect > "$work/phase"
+
+[ "$(wc -l < "$out/status.tsv")" -eq ${#groups[@]} ] && ! grep -q '	failed	' "$out/status.tsv"
