@@ -6,14 +6,14 @@
 # 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: comet-ci
-run-name: "comet ${{ inputs.repository }}@${{ inputs.branch }} ${{ inputs.suite }}${{ inputs.hive && ' hive' || '' }}"
+run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.suite }}${{ inputs.hive && ' hive' || '' }}"
 
 on:
   workflow_dispatch:
     inputs:
-      repository:
-        description: GitHub 專案。測 PR 就填 PR 作者的 fork（例如 你的帳號/datafusion-comet）
-        default: apache/datafusion-comet
+      account:
+        description: GitHub 帳號或組織（測 PR 就填 PR 作者的帳號）
+        default: apache
       branch:
         description: 分支、tag 或 commit SHA
         default: main
@@ -36,14 +36,14 @@ jobs:
     runs-on: comet-ci-gcp
     timeout-minutes: 240
     env:
-      REPOSITORY: ${{ inputs.repository }}
+      ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
       HIVE: ${{ inputs.hive }}
     steps:
       - name: Validate inputs
         run: |
-          [[ "$REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::專案要寫成 帳號/repo，例如 apache/datafusion-comet"; exit 1; }
+          [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$BRANCH" =~ ^[A-Za-z0-9._/#@+-]+$ && "$BRANCH" != -* ]] || { echo "::error::bad branch"; exit 1; }
           [[ "$SUITE" != iceberg || "$HIVE" != true ]] || { echo "::error::hive 是 Spark SQL 的一部分，suite 要選 all 或 spark"; exit 1; }
           echo "runner: $RUNNER_NAME"
@@ -75,7 +75,7 @@ jobs:
           cd comet
           git init -q
           git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 \
-            "https://github.com/${REPOSITORY}" "+${BRANCH}:tmp"
+            "https://github.com/${ACCOUNT}/datafusion-comet" "+${BRANCH}:tmp"
           git switch -q tmp
           git log -1 --format='%H %s'
           # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
@@ -96,8 +96,8 @@ jobs:
         if: always()
         run: |
           {
-            echo "## comet-ci: \`${REPOSITORY}@${BRANCH}\`"
-            echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${REPOSITORY}/commit/${COMMIT}) ${COMMIT_SUBJECT}"
+            echo "## comet-ci: \`${ACCOUNT}/${BRANCH}\`"
+            echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/datafusion-comet/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- suite: ${SUITE}$([[ "$HIVE" == true ]] && echo '，加跑 sql_hive')"
             echo "- result: **${{ steps.tests.outcome }}**"
             python3 clip/.github/scripts/comet/summary.py out

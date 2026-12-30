@@ -84,7 +84,7 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
 
 | 欄位 | 填什麼 |
 |------|--------|
-| `repository` | PR 作者的 fork，例如 `你的帳號/datafusion-comet` |
+| `account` | PR 作者的 GitHub 帳號（fork 的名字要是 `datafusion-comet`） |
 | `branch` | PR 的分支 |
 
 `suite` 用預設的 `all` 就跟官方在 PR 上跑的 Spark SQL 和 Iceberg 一樣。`hive` 是官方在合併前才跑的 sql_hive，改到 Hive 相關的程式再勾。
