@@ -510,7 +510,8 @@ def describe(login, p, role, members=()):
         "created": p["createdAt"], "updated": p["updatedAt"], "merged": p.get("mergedAt") or "",
         "comments": p["comments"]["totalCount"], "labels": [l["name"] for l in p["labels"]["nodes"]],
         "additions": p.get("additions"), "deletions": p.get("deletions"),
-        "first": p.get("authorAssociation") in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER") and p["state"] != "MERGED",
+        # GraphQL answers NONE for these authors where REST says FIRST_TIME_CONTRIBUTOR; both mean no commit in the repo yet
+        "first": p.get("authorAssociation") in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE") and p["state"] != "MERGED" and not is_bot(p.get("author")),
         "bot": is_bot(p.get("author")), "member": author.lower() in members,
         "reviewers": reviewers, "last": last, "cls": cls,
     }
