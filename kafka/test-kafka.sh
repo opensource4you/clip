@@ -8,7 +8,7 @@
 #   3. 壓力測試：./test-kafka.sh -p 4 -r 30 -t ProducerConfigTest
 #      同時開多個容器、每個重複跑多輪，用來驗證測試是否穩定
 #   4. 互動模式：./test-kafka.sh -s
-# 1 到 3 的 log 和測試報告都存在 ~/test-kafka/<時間>/
+# 1 到 3 的 log 和測試報告都存在 ~/test-kafka/<時間>/，跑完會列出最慢的測試
 
 # ==========================================
 # 1. 自動偵測系統資源
@@ -58,6 +58,7 @@ usage() {
     echo "再加上 -p 或 -r 就是壓力測試：同時開多個容器、每個重複執行多輪，任何一輪失敗就停掉所有容器，不重試。"
     echo "帶 -s 時進入容器的互動 shell，要跑其他 gradle 指令請用這個模式。"
     echo "除了 -s 以外，log 和測試報告 (reports.tar.gz) 都存在 log 根目錄下以啟動時間命名的目錄。"
+    echo "跑完會列出最慢的測試；每一輪每個測試的耗時存在同一個目錄的 run-<編號>/times.tsv。"
     echo ""
     echo "選項:"
     echo "  -c, --cpus <數量>      每個容器的 CPU 核心數"
@@ -374,12 +375,47 @@ PACK_REPORTS="if [ -d /out ]; then
       | tar --null -czf /out/reports.tar.gz -T - 2>/dev/null
   fi"
 
+# 在容器裡執行：從這一輪產生的 JUnit XML 取出每個測試的耗時，加到 /out/times.tsv。
+# 每行是「輪數 <tab> 秒數 <tab> class > 測試名稱」。同一輪裡重試過的測試只留最久的那次。
+# 只看比 /tmp/round-start 新的檔案，因為從本機複製進來的 build 目錄可能有以前的結果
+TIME_FUNCTIONS=$(cat <<'EOF'
+collect_times() {
+  [ -d /out ] || return 0
+  find . -path '*/build/test-results/*' -name 'TEST-*.xml' -newer /tmp/round-start \
+      -exec grep -h '^ *<testcase ' {} + 2>/dev/null | awk -v round="$1" '
+    function attr(key,    v) {
+      if (!match($0, " " key "=\"[^\"]*\"")) return ""
+      v = substr($0, RSTART + length(key) + 3, RLENGTH - length(key) - 4)
+      gsub(/&lt;/, "<", v); gsub(/&gt;/, ">", v); gsub(/&quot;/, "\"", v)
+      gsub(/&#[0-9]+;/, " ", v); gsub(/&amp;/, "\\&", v)
+      return v
+    }
+    {
+      test = attr("classname") " > " attr("name")
+      t = attr("time") + 0
+      if (!(test in slowest) || t > slowest[test]) slowest[test] = t
+    }
+    END { for (test in slowest) printf "%d\t%.3f\t%s\n", round, slowest[test], test }
+  ' >> /out/times.tsv
+}
+show_round() {
+  [ -f /out/times.tsv ] || return 0
+  echo "⏱️  第 $1 輪最慢的測試:"
+  awk -F'\t' -v round="$1" '$1 == round' /out/times.tsv | sort -t "$(printf '\t')" -k2,2rn | head -5 \
+    | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $3); printf "     %7.1fs  %s\n", $2, substr($3, 1, 120) }'
+}
+EOF
+)
+
 if [ "$STRESS_MODE" = true ]; then
-    RUN_CMD="I=0
-while [ \$I -lt $ROUNDS ] && { $RUN_CMD
+    RUN_CMD="$TIME_FUNCTIONS
+I=0
+while [ \$I -lt $ROUNDS ] && { touch /tmp/round-start; START=\$SECONDS; $RUN_CMD
 }; do
   I=\$(( I + 1 ))
-  echo \"Completed run: \$I\"
+  echo \"Completed run: \$I (\$(( SECONDS - START ))s)\"
+  collect_times \$I
+  show_round \$I
 done
 if [ \$I -lt $ROUNDS ]; then
   echo \"STRESS FAILED in run \$(( I + 1 ))\"
@@ -389,8 +425,11 @@ fi
 echo \"STRESS PASSED: \$I runs\""
 elif [ -n "$RUN_CMD" ]; then
     # 只跑一次時不論成敗都留報告：通過的那次也看得出哪些測試是重試後才過的
-    RUN_CMD="$RUN_CMD
+    RUN_CMD="$TIME_FUNCTIONS
+touch /tmp/round-start
+$RUN_CMD
 RC=\$?
+  collect_times 1
   $PACK_REPORTS
 exit \$RC"
 fi
@@ -483,6 +522,26 @@ test_outcomes() {
     ' "$1" | sort
 }
 
+# 列出平均最慢的 10 個測試，參數是各容器的 times.tsv
+slowest_tests() {
+    local files=() f
+    for f in "$@"; do
+        [ -s "$f" ] && files+=("$f")
+    done
+    [ "${#files[@]}" -gt 0 ] || return 0
+    echo "⏱️  最慢的測試 (平均 / 最短 / 最長，單位秒):"
+    awk -F'\t' '
+        {
+            if (!($3 in count) || $2 < min[$3]) min[$3] = $2
+            if (!($3 in count) || $2 > max[$3]) max[$3] = $2
+            sum[$3] += $2
+            count[$3]++
+        }
+        END { for (t in count) printf "%.1f\t%.1f\t%.1f\t%s\n", sum[t] / count[t], min[t], max[t], t }
+    ' "${files[@]}" | sort -rn | head -10 \
+        | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $4); printf "     %7.1f %7.1f %7.1f  %s\n", $1, $2, $3, substr($4, 1, 120) }'
+}
+
 # ==========================================
 # 8. 只跑一次：輸出同時顯示在終端機並寫進 log
 # ==========================================
@@ -513,6 +572,7 @@ if [ "$STRESS_MODE" = false ]; then
     else
         echo "💥 失敗 (結束碼 $code)"
     fi
+    slowest_tests "$LOG_DIR/run-1/times.tsv"
     echo "📝 log: $LOG_FILE"
     [ -f "$LOG_DIR/run-1/reports.tar.gz" ] && echo "📊 測試報告: $LOG_DIR/run-1/reports.tar.gz"
     exit "$code"
@@ -640,6 +700,13 @@ for i in $(seq 1 "$PARALLEL"); do
         [ -f "$LOG_DIR/run-$i/reports.tar.gz" ] && echo "     測試報告: $LOG_DIR/run-$i/reports.tar.gz"
     fi
 done
+
+# 只統計通過的輪數；第 1 輪包含編譯，所以會比較久
+sed -n 's/^Completed run: [0-9]* (\([0-9]*\)s)$/\1/p' "$LOG_DIR"/run-*.log | awk '
+    { if (NR == 1 || $1 < min) min = $1; if ($1 > max) max = $1; sum += $1 }
+    END { if (NR) printf "⏱️  每輪耗時: 平均 %d 秒，最短 %d 秒，最長 %d 秒 (第 1 輪包含編譯)\n", sum / NR, min, max }
+'
+slowest_tests "$LOG_DIR"/run-*/times.tsv
 
 if [ "$failed" -eq 0 ]; then
     echo "🎉 全部通過: $PARALLEL 個容器 x $ROUNDS 輪"
