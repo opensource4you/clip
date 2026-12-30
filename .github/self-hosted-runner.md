@@ -1,6 +1,6 @@
 # Self-hosted runner（社群 VM）
 
-`kafka-junit` 和 `kafka-e2e` 都跑在社群的 OpenStack 上，機器是動態的：
+`kafka-junit` 和 `kafka-e2e` 都跑在社群的 OpenStack 上（`comet-ci` 在 GCP 上），機器是動態的：
 有 job 排隊時 GARM 開一台全新的 VM，跑完就刪掉，所以每個 job 的環境都是乾淨的，VM 上也不會留下任何東西。
 GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
@@ -21,10 +21,11 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
+| comet-ci    | `comet-ci-gcp`    | `n2d-standard-32`，32 核 / 128 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 192 核、C2D 用 64 核，不會互相搶。
 
-兩個 workflow 都用 `machine` 選機器，名字就是規格：
+Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 
 | workflow    | `machine` | `runs-on` | 什麼時候選 |
 |-------------|-----------|-----------|------------|
@@ -37,6 +38,8 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
 kafka-e2e 的容器儲存要不要放 tmpfs 不用選，VM 開好後看實際的記憶體決定（至少 128 GB，而且每核至少 3 GB），
 目前只有 `gcp-128c-512g` 符合，其他三種都寫在磁碟上。
+
+comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-ci)。
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
@@ -64,7 +67,7 @@ kafka-e2e 的容器儲存要不要放 tmpfs 不用選，VM 開好後看實際的
 VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
 - 映像檔本來就有：python3、tar、curl、unzip。
-- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap。JDK 由 `actions/setup-java` 裝。
+- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，comet-ci 另外裝 Rust、clang 和 protoc。JDK 由 `actions/setup-java` 裝。
 - e2e 另外要讓 rootless podman 能在 runner 底下跑（subuid/subgid、`loginctl enable-linger` 和 `XDG_RUNTIME_DIR`），見 workflow 的 Prepare host。
 - 不用 Fedora cloud image：它的根目錄是 btrfs，Kafka 和 podman overlay 大量 fsync 時，
   btrfs 的 metadata 保留和 transaction commit 會把整台機器卡住（大規模跑 e2e 時重現過）。
@@ -72,6 +75,24 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
     3.9 到 4.1 的 ducker-ak 只會呼叫 docker，workflow 用 `.github/scripts/kafka/docker-shim.sh` 轉給 podman。
   - build 用的 JDK：Gradle 9.1 以後用 25，更舊的分支（3.9 到 4.1）用 21。
 - 每次都是新的 VM，所以沒有 Gradle cache，e2e 的 ducker 映像檔也每次重新 build。
+
+## comet-ci
+
+[comet-ci](https://github.com/opensource4you/clip/actions/workflows/comet-ci.yml) 跑 Apache DataFusion Comet 的 Spark SQL 和 Iceberg 測試，
+不用在自己的 fork 等。按 Run workflow，填兩格就好：
+
+| 欄位 | 填什麼 |
+|------|--------|
+| `repository` | PR 作者的 fork，例如 `你的帳號/datafusion-comet` |
+| `branch` | PR 的分支 |
+
+`suite` 用預設的 `all` 就跟官方在 PR 上跑的 Spark SQL 和 Iceberg 一樣。`hive` 是官方在合併前才跑的 sql_hive，改到 Hive 相關的程式再勾。
+
+- 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
+- 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
+- 不包含 Linux build、Rust 測試、TPC-H/TPC-DS 和 Comet 自己的測試，這些看 fork 的 `Comet CI (fork run)`。
+- 做法是照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh)：版本、分組和參數都從該分支的 CI 設定讀。
+  編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
 ## specula
 

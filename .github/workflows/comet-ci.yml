@@ -1,0 +1,121 @@
+# 跑 Apache DataFusion Comet 的 Spark SQL 和 Iceberg 測試，貢獻者不用在自己的 fork 等。
+# 內容照 Comet 自己的 dev/local-ci.sh（跟官方 CI 用同樣的版本、分組和參數），所以 Comet 換 Spark 或 Iceberg 版本時這裡不用改。
+# 只包含 Spark SQL 和 Iceberg。Linux build、Rust 測試、TPC-H/TPC-DS 和 Comet 自己的測試不在裡面，那些還是看 fork 的 CI。
+# 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
+# 機器規格見 .github/self-hosted-runner.md
+# 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
+
+name: comet-ci
+run-name: "comet ${{ inputs.repository }}@${{ inputs.branch }} ${{ inputs.suite }}${{ inputs.hive && ' hive' || '' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: GitHub 專案。測 PR 就填 PR 作者的 fork（例如 你的帳號/datafusion-comet）
+        default: apache/datafusion-comet
+      branch:
+        description: 分支、tag 或 commit SHA
+        default: main
+      suite:
+        description: 要跑哪一塊（all 是 Spark SQL 加 Iceberg，跟官方在 PR 上跑的一樣）
+        type: choice
+        options: [all, spark, iceberg]
+        default: all
+      hive:
+        description: 加跑 Spark SQL 的 sql_hive（官方在合併前才跑，PR 上不跑）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  comet:
+    # GARM scale set 的名字，不是 label
+    runs-on: comet-ci-gcp
+    timeout-minutes: 240
+    env:
+      REPOSITORY: ${{ inputs.repository }}
+      BRANCH: ${{ inputs.branch }}
+      SUITE: ${{ inputs.suite }}
+      HIVE: ${{ inputs.hive }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::專案要寫成 帳號/repo，例如 apache/datafusion-comet"; exit 1; }
+          [[ "$BRANCH" =~ ^[A-Za-z0-9._/#@+-]+$ && "$BRANCH" != -* ]] || { echo "::error::bad branch"; exit 1; }
+          [[ "$SUITE" != iceberg || "$HIVE" != true ]] || { echo "::error::hive 是 Spark SQL 的一部分，suite 要選 all 或 spark"; exit 1; }
+          echo "runner: $RUNNER_NAME"
+
+      # VM 是乾淨的 Ubuntu cloud image。官方 CI 在 rust 的 container 裡跑，這裡裝同樣的工具
+      - name: Install tools
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=300 update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q \
+            git jq build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: actions/checkout@v7
+        with:
+          path: clip
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      # JDK 版本跟 Comet 的 ci.yml 一樣，目前每個 Spark 版本都用 17
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: "17"
+
+      - name: Fetch comet
+        run: |
+          rm -rf comet out && mkdir -p comet out
+          cd comet
+          git init -q
+          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 \
+            "https://github.com/${REPOSITORY}" "+${BRANCH}:tmp"
+          git switch -q tmp
+          git log -1 --format='%H %s'
+          # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
+          echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
+          [ -f dev/local-ci.sh ] || { echo "::error::這個分支沒有 dev/local-ci.sh（2026 年 10 月才加的），請先跟 main 同步"; exit 1; }
+          bash dev/local-ci.sh --print-config
+
+      - name: Run tests
+        id: tests
+        continue-on-error: true
+        run: |
+          # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
+          bash clip/.github/scripts/kafka/runner_stop_watch.sh &
+          bash clip/.github/scripts/comet/run_tests.sh comet out "$SUITE" "$HIVE"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## comet-ci: \`${REPOSITORY}@${BRANCH}\`"
+            echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${REPOSITORY}/commit/${COMMIT}) ${COMMIT_SUBJECT}"
+            echo "- suite: ${SUITE}$([[ "$HIVE" == true ]] && echo '，加跑 sql_hive')"
+            echo "- result: **${{ steps.tests.outcome }}**"
+            python3 clip/.github/scripts/comet/summary.py out
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -d out/reports ]; then tar -czf out/reports.tgz -C out reports; fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: comet-ci-results
+          path: |
+            out/logs
+            out/reports.tgz
+            out/status.tsv
+            out/usage.tsv
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Mark failed
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
