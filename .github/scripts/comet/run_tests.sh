@@ -117,10 +117,12 @@ fi
 
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
 # 對不到兩個地方表示它改過了，要回來看這裡。
+# local-ci.sh 的 Iceberg 準備時不編譯，會變成每組各自下載和編譯一次，所以在這裡先編譯好，工作寫在 CLIP_GRADLE。
 # 另外加一個 comet：把 Comet 和它的測試編譯好，用自己的 Maven repo，因為 sbt 和 Gradle 用的那份後面會被清理
 prepare_sh="$comet/dev/.clip-local-ci-prepare.sh"
-sed '/^ *ok "prepare took /a\    exit 0' "$comet/dev/local-ci.sh" > "$prepare_sh"
-if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '^    exit 0$')" -ne 2 ]; then
+# shellcheck disable=SC2016  # 寫進複製的那份，執行時才展開
+sed '/^ *ok "prepare took /a\    if [ -n "${CLIP_GRADLE:-}" ]; then target=prepare; gradlew ${CLIP_GRADLE//@/${SPARK}_$SCALA}; fi; exit 0' "$comet/dev/local-ci.sh" > "$prepare_sh"
+if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '; exit 0$')" -ne 2 ]; then
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
@@ -133,12 +135,13 @@ fi" "$prepare_sh"
 grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || { echo "::error::dev/local-ci.sh 的結尾跟預期的不一樣，要更新 run_tests.sh"; exit 1; }
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
+download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|status code:? (429|5[0-9][0-9])'
 prepare() {
     local log="$out/logs/prepare-$1.log" attempt
     for attempt in 1 2 3; do
         say "準備 $1 (第 $attempt 次)"
         bash "$prepare_sh" "$@" 2>&1 | tee "$log" && return 0
-        grep -qE 'could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|could not download|Failed to fetch|spurious network error|status code: (429|5[0-9][0-9])' "$log" || break
+        grep -qE "$download_failed" "$log" || break
         sleep $(( attempt * 20 ))
     done
     echo "::error::準備 $1 失敗，還沒開始測試"
@@ -148,7 +151,19 @@ prepare() {
 
 # Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
 [ ${#comet_groups[@]} -eq 0 ] || prepare comet
-[ ${#iceberg_groups[@]} -eq 0 ] || prepare iceberg
+if [ ${#iceberg_groups[@]} -gt 0 ]; then
+    m=:iceberg-spark:iceberg-spark
+    export CLIP_GRADLE=""
+    for g in "${iceberg_groups[@]}"; do
+        case "$g" in
+            iceberg-shard-*) CLIP_GRADLE+=" $m-@:testClasses" ;;
+            iceberg-extensions) CLIP_GRADLE+=" $m-extensions-@:testClasses" ;;
+            iceberg-runtime) CLIP_GRADLE+=" $m-runtime-@:integrationClasses $m-runtime-@:shadowJar" ;;
+        esac
+    done
+    prepare iceberg
+    unset CLIP_GRADLE
+fi
 [ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
 
 # --- 測試 -------------------------------------------------------------------
@@ -183,7 +198,7 @@ run_own_group() {
 
 # 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份
 run_group() {
-    local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result=passed tree marker
+    local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt
     case "$g" in
         rust | comet-*) what=own ;;
         iceberg-*) what=iceberg target=${g#iceberg-} ;;
@@ -200,17 +215,26 @@ run_group() {
             return
         fi
     fi
-    marker=$(mktemp)
-    if [ $what = own ]; then
-        ( run_own_group "$g" "$tree" ) > "$out/logs/$name.log" 2>&1 || result=failed
-    else
-        SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" bash "$comet/dev/local-ci.sh" "$what" "$target" \
-            > "$out/logs/$name.log" 2>&1 || result=failed
-    fi
-    mkdir -p "$out/reports/$name"
     [ $what = own ] || tree=$(echo "$home/apache-$what"-*)
-    find "$tree" -newer "$marker" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' -o -path '*/target/surefire-reports/TEST-*.xml' \) \
-        -exec cp -t "$out/reports/$name" {} +
+    marker=$(mktemp)
+    mkdir -p "$out/reports/$name"
+    # 有些依賴到這裡才下載 (Iceberg 全部都是)。還沒跑到測試就因為下載失敗停掉的話，重來
+    for attempt in 1 2 3; do
+        result=passed
+        if [ $what = own ]; then
+            ( run_own_group "$g" "$tree" )
+        else
+            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" bash "$comet/dev/local-ci.sh" "$what" "$target"
+        fi > "$out/logs/$name.log" 2>&1 || result=failed
+        find "$tree" -newer "$marker" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' -o -path '*/target/surefire-reports/TEST-*.xml' \) \
+            -exec cp -t "$out/reports/$name" {} +
+        if [ $result = passed ] || [ "$attempt" -eq 3 ] || [ -n "$(ls "$out/reports/$name")" ] \
+            || ! grep -qE "$download_failed" "$out/logs/$name.log"; then
+            break
+        fi
+        say "$name 下載依賴失敗，$(( attempt * 30 )) 秒後重來"
+        sleep $(( attempt * 30 ))
+    done
     # Spark 測試裡的 log4j 輸出很大，失敗才留
     if [ "$what" != iceberg ] && [ "$result" = failed ]; then
         find "$tree" -newer "$marker" -path '*/target/unit-tests.log' -exec gzip -c {} + > "$out/logs/$name.unit-tests.log.gz"
