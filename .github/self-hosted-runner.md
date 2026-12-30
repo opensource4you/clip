@@ -67,8 +67,8 @@ comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-c
 
 VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
-- 映像檔本來就有：python3、tar、curl、unzip。
-- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，comet-ci 另外裝 Rust、clang 和 protoc。JDK 由 `actions/setup-java` 裝。
+- 映像檔本來就有：python3、tar、curl。OpenStack 的還有 unzip，GCP 的沒有。
+- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，comet-ci 另外裝 unzip、rsync、Rust、clang 和 protoc。JDK 由 `actions/setup-java` 裝。
 - e2e 另外要讓 rootless podman 能在 runner 底下跑（subuid/subgid、`loginctl enable-linger` 和 `XDG_RUNTIME_DIR`），見 workflow 的 Prepare host。
 - 不用 Fedora cloud image：它的根目錄是 btrfs，Kafka 和 podman overlay 大量 fsync 時，
   btrfs 的 metadata 保留和 transaction commit 會把整台機器卡住（大規模跑 e2e 時重現過）。

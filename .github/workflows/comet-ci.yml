@@ -47,7 +47,7 @@ jobs:
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q \
-            git jq rsync python3-yaml python3-dev python3-venv build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
+            git jq rsync unzip python3-yaml python3-dev python3-venv build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
