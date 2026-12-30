@@ -1,0 +1,2 @@
+#stale{background:var(--warn-bg);color:var(--warn-fg);border-radius:6px;padding:8px 12px;margin:0 0 10px;font-weight:600} #stale a{color:inherit}
+#reload{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:8;background:var(--link);color:var(--bg);border:0;border-radius:20px;padding:9px 20px;font-weight:600;cursor:pointer;box-shadow:0 4px 16px #0005}
