@@ -1,8 +1,37 @@
 # github/
 
+## 源來適你 Dashboard
+
+網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 每 30 分鐘產生一次。推到 main 也會立刻重做。
+
+| 檔案 | 做什麼 |
+| --- | --- |
+| `community_prs.py` | 跟 GitHub 要資料，產生 PR 那幾頁和同名的 JSON；加 `--me` 產生個人頁 |
+| `community_feeds.py` | 從 JSON 做出給 AI 讀的 `llms.txt`、`md/<專案>.md`，和「最近誰常 review」的 `reviewers.json` |
+| `projects.json` | 哪些 repo 算同一個專案，還有專案的 Slack 頻道。沒列的 repo 自己算一個專案 |
+| `people_all.json` | 名單和要看的 repo |
+| `web/pages/*.css`、`*.js` | PR 那幾頁的樣式和行為，照檔名順序放進網頁。一個檔案一個功能，拿掉檔案就是拿掉功能 |
+| `web/me/` | 個人頁的樣式和行為 |
+| `web/shell.js` | 每一頁都有的「說明」和顏色按鈕 |
+| `gcp_cost.html`、`gcp_cost_import.py`、`gcp_costs/` | GCP 花費那頁 |
+
+在自己電腦上看：`python3 community_prs.py --people brandboat,m1a2st --repo apache/kafka --out prs.html`，需要先 `gh auth login`。
+
+網址上可以帶的條件，用 `&` 接起來：
+
+| 條件 | 例子 |
+| --- | --- |
+| 專案或 repo | `?repo=yunikorn`、`?repo=apache/kafka` |
+| 輪到誰 | `?turn=reviewer`、`merge`、`author`、`draft` |
+| 排成一列 | `?view=queue`，再加 `&sort=size`（改動最小）、`new`、`at` |
+| 搜尋 | `?q=streams -draft` |
+| 只看一個人 | `?view=queue&who=m1a2st`；個人頁是 `me.html?u=m1a2st` |
+
+某一頁這次做不出來時，會先沿用線上的舊版，其他頁照常更新，run 最後會變紅。網頁超過 3 小時沒更新時，頁面上會自己說。
+
 ## kudos.json
 
-open、merged、reviews 三頁右下角的「你知道嗎？」小字卡，句子來自這個檔：
+PR 那幾頁左下角的「你知道嗎？」小字卡和個人頁上面的句子，都來自這個檔：
 
 ```json
 {"<login>": [{"text": "在 Kafka 修好了 …", "ref": "apache/kafka#12345"}, ...]}
