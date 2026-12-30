@@ -401,6 +401,9 @@ VERDICT = {"APPROVED": ("✓ approved", "mv-ok", "approved"),
            "DISMISSED": ("✕ dismissed", "mv-c", "dismissed")}
 
 
+SITE_NAME = "源來適你 Dashboard"   # 每一頁左上角的網站名，gcp_cost.html 也有寫
+
+
 def render(result, repos, state, since, dispatch=None, nav=None, out_name="", role="author"):
     e = html.escape
     navhtml = ""
@@ -422,8 +425,8 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
                    f'title="Run workflow there to refresh this page">&#8635; refresh via Actions</a>')
     revmode = role == "reviewer"
     reqmode = role == "requested"
-    title = (f"Community {'reviews' if revmode else 'review requests' if reqmode else 'PRs'} "
-             f"({'all states' if state == 'any' else state}{', since ' + since if since else ''})")
+    title = ("Reviews" if revmode else "Review requests" if reqmode
+             else "All PRs" if state == "any" else f"{state.capitalize()} PRs") + (f" since {since}" if since else "")
     stale_key = "updatedAt"
     openmode = state == "open"
     mode = "review" if revmode else "open" if openmode else "done"
@@ -553,7 +556,7 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
                   + '</tr></thead><tbody>'
                   + "".join(body) + '</tbody></table>')
 
-    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)}</title>
+    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} · {SITE_NAME}</title>
 <script>try{{var t=localStorage.getItem('cprs.theme');if(t)document.documentElement.setAttribute('data-theme',t);}}catch(e){{}}</script>
 <style>
 :root{{--bg:#fafafa;--fg:#222;--muted:#666;--faint:#888;--panel:#fff;--head:#f0f0f0;--head-hover:#e6e6e6;--grp:#f7f7f7;--line:#e5e5e5;--line2:#ddd;
@@ -570,7 +573,7 @@ body{{font:14px/1.45 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:24
 a{{color:var(--link)}}
 body.onerepo .c-repo{{width:0}} body.onerepo td.repo,body.onerepo th.repo{{padding:0;font-size:0;overflow:hidden}}
 body.onerepo .summary th[data-k="rp"],body.onerepo .summary td.rp{{display:none}}
-h1{{font-size:20px;margin:0 0 4px}} .meta{{color:var(--muted);margin-bottom:16px}}
+h1{{font-size:20px;margin:0 0 4px}} .sub{{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}} .meta{{color:var(--muted);margin-bottom:16px}}
 table{{border-collapse:collapse;width:100%;background:var(--panel)}} th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}}
 th{{background:var(--head);font-weight:600}} th.n,td.n{{text-align:right;white-space:nowrap}} td.repo{{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .prs{{table-layout:fixed}} .prs thead th{{position:sticky;top:0;z-index:2}}
@@ -630,7 +633,8 @@ nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;backgro
 <aside class="side">
 <div class="head">
 <button id="theme" title="theme: auto / light / dark">◐ auto</button>
-<h1>{e(title)}</h1>
+<h1>{SITE_NAME}</h1>
+<h2 class="sub">{e(title)}</h2>
 {navhtml}<div class="meta"><span title="{e(", ".join(repos))}">{len(repos)} repos</span> · generated {now}{refresh}</div>
 <select id="repo"><option value="">all repos</option>{options}</select>
 <input id="q" placeholder="filter: login / title / status">

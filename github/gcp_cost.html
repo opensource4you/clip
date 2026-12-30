@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Community GCP cost</title>
+<title>GCP cost · 源來適你 Dashboard</title>
 <meta name="cost-data" content="gcp_costs.json">
 <script>try{var t=localStorage.getItem('cprs.theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
 <style>
@@ -37,13 +37,15 @@ table{border-collapse:collapse;width:100%;background:var(--panel);font-variant-n
 #teams i{display:block;height:18px;border-radius:0 4px 4px 0;min-width:2px} #teams b,#teams small{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} #teams small{font-size:14px;color:var(--muted)}
 .notes{color:var(--muted);margin:14px 0 0;padding-left:18px} .notes li{margin:4px 0}
 @media (max-width:700px){#teams button{grid-template-columns:84px minmax(0,1fr) 92px 38px;gap:8px;font-size:14px} body{margin:12px auto;padding:0 10px} .panel{padding:12px} .figs{grid-template-columns:1fr 1fr} .figs>:first-child{grid-column:span 2} .figs .big{font-size:21px} #chart{height:240px}}
+h2.sub{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}
 </style></head><body>
 <div id="fake" hidden>示範頁：這一頁的組別和數字全部是假的，只用來看版面。</div>
 <div id="err" hidden>現在讀不到費用資料，請晚點再試。</div>
 <div id="page" hidden>
 <header>
   <button id="theme" title="theme: auto / light / dark"></button>
-  <h1>Community GCP cost<span class="stamp">資料截至 <span id="through"></span></span></h1>
+  <h1>源來適你 Dashboard</h1>
+  <h2 class="sub">GCP cost<span class="stamp">資料截至 <span id="through"></span></span></h2>
   <nav class="pages"><a href="https://opensource4you.github.io/clip/">open</a> · <a href="https://opensource4you.github.io/clip/requests.html">review requests</a> · <a href="https://opensource4you.github.io/clip/merged.html">merged 30d</a> · <a href="https://opensource4you.github.io/clip/reviews.html">reviews 30d</a> · <b>GCP cost</b></nav>
   <div class="meta"><span id="how">每天更新一次</span> · <span id="unit"></span></div>
 </header>
