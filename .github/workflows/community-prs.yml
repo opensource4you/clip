@@ -2,11 +2,13 @@
 # merged / reviews 是 30 天視窗，每 2 小時才重抓一次，其餘時候沿用線上的版本，省 GraphQL 額度
 # （實測額度每小時 5,000 點：open 約 144 點，三頁全抓約 400 點；每次 run 的用量印在 log 的 "rate limit:" 那行）。
 # 一次性設定：repo Settings -> Pages -> Source 選 "GitHub Actions"。
-#   https://opensource4you.github.io/clip/             open PRs
+#   https://opensource4you.github.io/clip/              成員開的 open PR
+#   https://opensource4you.github.io/clip/me.html       個人頁：輪到我的、在等別人的、等我 review 的（讀其他頁的 JSON，不花額度）
 #   https://opensource4you.github.io/clip/requests.html 等成員 review 的 open PR（GitHub 的 review-requested）
-#   https://opensource4you.github.io/clip/merged.html  最近 30 天 merged
-#   https://opensource4you.github.io/clip/reviews.html 最近 30 天 review 過別人的 PR
-#   https://opensource4you.github.io/clip/cost.html    GCP 每月費用，把帳單報表的 CSV 放進 github/gcp_costs/ 就會更新（見 gcp_cost_import.py）
+#   https://opensource4you.github.io/clip/merged.html   最近 30 天 merge 的
+#   https://opensource4you.github.io/clip/reviews.html  最近 30 天 review 過別人的 PR
+#   https://opensource4you.github.io/clip/cost.html     GCP 每月費用，把帳單報表的 CSV 放進 github/gcp_costs/ 就會更新（見 gcp_cost_import.py）
+#   https://opensource4you.github.io/clip/llms.txt      給 AI 讀的：每個專案的精簡清單和 JSON（community_feeds.py）
 # 每一頁的右下角都會隨機顯示 github/kudos.json 裡的一句稱讚（每週更新，見 github/README.md）。
 
 name: community-prs
@@ -19,6 +21,9 @@ on:
     branches: [main]
     paths:
       - github/community_prs.py
+      - github/community_feeds.py
+      - github/projects.json
+      - github/web/**
       - github/people_all.json
       - github/kudos.json
       - github/gcp_cost.html
@@ -39,6 +44,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      kept: ${{ steps.pages.outputs.kept }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # runner 內建 gh，只需要這個
     defaults:
@@ -48,30 +55,39 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build pages
+        id: pages
         env:
           SITE: https://opensource4you.github.io/clip
-          FULL_EVERY_MIN: 110     # merged / reviews 多久重抓一次
+          FULL_EVERY_MIN: 110     # 已 merge / 已 review 多久重抓一次
         run: |
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
-          NAV=(--nav "open=index.html" --nav "review requests=requests.html" \
-               --nav "merged 30d=merged.html" --nav "reviews 30d=reviews.html" \
-               --nav "GCP cost=cost.html")
+          COMMON=(--people-file people_all.json --no-cache --kudos kudos.json
+                  --nav "我的 PR=me.html" --nav "Open PR=index.html" --nav "等我們 review=requests.html"
+                  --nav "已 merge=merged.html" --nav "已 review=reviews.html" --nav "GCP 花費=cost.html")
+          published() {   # 把線上的那一份抓回來
+            for f in "$@"; do curl -fsSL --max-time 30 "$SITE/$f" -o "site/$f" || return 1; done
+          }
+          page() {        # page <html> <json> <參數...>：一頁做不出來就先留著線上的舊版，不要連累其他頁
+            local html="$1" json="$2"; shift 2
+            python3 community_prs.py "${COMMON[@]}" "$@" --json "site/$json" --out "site/$html" && return
+            echo "::error::$html 這次做不出來，先沿用線上的舊版"
+            echo "$html" >> kept.txt
+            published "$html" "$json"
+          }
+
           cp gcp_cost.html site/cost.html
+          cp web/404.html site/404.html
           # CSV 有問題時只有費用頁讀不到資料，其他頁照常更新
           python3 gcp_cost_import.py gcp_costs -o site/gcp_costs.json || echo "::error::gcp_costs 的 CSV 讀不進去，費用頁沒有資料"
-          python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
-            --kudos kudos.json --out site/index.html
-          python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
-            --role requested --kudos kudos.json --out site/requests.html
+          page index.html open.json
+          page requests.html requests.json --role requested
 
-          # 排程觸發時，若線上的 merged / reviews 還夠新就直接沿用；
+          # 排程觸發時，若線上的已 merge / 已 review 還夠新就直接沿用；
           # 手動、push，或線上版本抓不到 / 太舊時才重抓。用時間戳而不是看幾點，排程被丟掉也不會漏。
           FULL=1
           if [ "${{ github.event_name }}" = "schedule" ] \
-             && curl -fsSL --max-time 30 "$SITE/full-build.txt" -o site/full-build.txt \
-             && curl -fsSL --max-time 30 "$SITE/merged.html" -o site/merged.html \
-             && curl -fsSL --max-time 30 "$SITE/reviews.html" -o site/reviews.html; then
+             && published full-build.txt merged.html merged.json reviews.html reviews.json; then
             LAST="$(tr -cd '0-9' < site/full-build.txt)"
             AGE=$(( ( $(date +%s) - ${LAST:-0} ) / 60 ))
             if [ "$AGE" -lt "$FULL_EVERY_MIN" ]; then
@@ -80,14 +96,15 @@ jobs:
             fi
           fi
           if [ "$FULL" = 1 ]; then
-            python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
-              --state merged --since "$SINCE" \
-              --kudos kudos.json --out site/merged.html
-            python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
-              --role reviewer --state any --since "$SINCE" \
-              --kudos kudos.json --out site/reviews.html
-            date +%s > site/full-build.txt
+            page merged.html merged.json --state merged --since "$SINCE"
+            page reviews.html reviews.json --role reviewer --state any --since "$SINCE"
+            [ -s kept.txt ] || date +%s > site/full-build.txt   # 有沿用舊版的，下次再試
           fi
+
+          # 這兩個只用上面的 JSON，不會再問 GitHub
+          python3 community_prs.py "${COMMON[@]}" --me --out site/me.html
+          python3 community_feeds.py site
+          echo "kept=$(paste -sd ' ' kept.txt 2>/dev/null)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -102,3 +119,15 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  # 有哪一頁沿用了舊版就讓這次 run 變紅，才會有人收到通知。放在部署後面，不擋其他頁更新
+  check:
+    needs: [build, deploy]
+    if: needs.build.outputs.kept != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          KEPT: ${{ needs.build.outputs.kept }}
+        run: |
+          echo "::error::這幾頁這次沒有更新：$KEPT"
+          exit 1
