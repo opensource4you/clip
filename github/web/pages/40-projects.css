@@ -1,0 +1,3 @@
+#projects{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 4px}
+#note{margin:2px 0 8px;font-size:13px;color:var(--muted);line-height:1.7} #note p{margin:0} #note a{white-space:nowrap}
+@media (max-width:1000px){#projects{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin:0 -10px 2px;padding:0 10px}}
