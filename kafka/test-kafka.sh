@@ -402,7 +402,7 @@ show_round() {
   [ -f /out/times.tsv ] || return 0
   echo "⏱️  第 $1 輪最慢的測試:"
   awk -F'\t' -v round="$1" '$1 == round' /out/times.tsv | sort -t "$(printf '\t')" -k2,2rn | head -5 \
-    | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $3); printf "     %7.1fs  %s\n", $2, substr($3, 1, 120) }'
+    | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $3); printf "     %8.3fs  %s\n", $2, substr($3, 1, 120) }'
 }
 EOF
 )
@@ -537,9 +537,9 @@ slowest_tests() {
             sum[$3] += $2
             count[$3]++
         }
-        END { for (t in count) printf "%.1f\t%.1f\t%.1f\t%s\n", sum[t] / count[t], min[t], max[t], t }
+        END { for (t in count) printf "%.3f\t%.3f\t%.3f\t%s\n", sum[t] / count[t], min[t], max[t], t }
     ' "${files[@]}" | sort -rn | head -10 \
-        | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $4); printf "     %7.1f %7.1f %7.1f  %s\n", $1, $2, $3, substr($4, 1, 120) }'
+        | awk -F'\t' '{ sub(/^[^ ]*[.]/, "", $4); printf "     %8.3f %8.3f %8.3f  %s\n", $1, $2, $3, substr($4, 1, 120) }'
 }
 
 # ==========================================
