@@ -163,6 +163,10 @@ run_own_group() {
         rsync -a --delete --filter=':- .gitignore' "$comet/" "$tree/" || return 1
         export MAVEN_ARGS="-Dmaven.repo.local=$work/rust/m2"
         export RUSTFLAGS="-Clink-arg=-fuse-ld=bfd"
+        # 連結一個測試執行檔要好幾 GB 記憶體，同時連結太多個會被 OOM 砍掉：debug info 只留行號 (每個約 2 GB)，
+        # 而且最多同時編譯 4 個，跟官方 4 核的機器一樣
+        export CARGO_PROFILE_DEV_DEBUG=line-tables-only
+        [ "$(nproc)" -le 4 ] || export CARGO_BUILD_JOBS=4
     elif [ "$tree" != "$comet" ]; then
         rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
         # 每組自己一份 Maven repo，同時 install 才不會互相蓋到。maven.repo.local.tail 不能用，flatten plugin 看不懂

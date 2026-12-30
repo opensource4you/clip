@@ -84,7 +84,8 @@ jobs:
         run: |
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
-          bash clip/.github/scripts/comet/run_tests.sh comet out "$SUITE"
+          # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完
+          COMET_CI_PARALLEL=12 bash clip/.github/scripts/comet/run_tests.sh comet out "$SUITE"
 
       - name: Summary
         if: always()
