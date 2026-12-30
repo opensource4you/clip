@@ -21,9 +21,10 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
-| comet-ci    | `comet-ci-gcp`    | `n2d-standard-32`，32 核 / 128 GB | 1 |
+| comet-ci    | `comet-ci-gcp`    | `n2-standard-32`（Intel），32 核 / 128 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核。全部開滿時 N2D 用 192 核、C2D 用 64 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 32 核，不會互相搶。
+Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核）。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 
