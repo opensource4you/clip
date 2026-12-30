@@ -1,0 +1,4 @@
+.seg{display:inline-flex;border:1px solid var(--input-bd);border-radius:6px;overflow:hidden;flex:none} .seg button{border:0;background:var(--input-bg);color:var(--muted);padding:3px 12px;font-size:13px;cursor:pointer;white-space:nowrap} .seg button[aria-pressed="true"]{background:var(--link);color:var(--bg);font-weight:600}
+#sort{font:inherit;font-size:13px;padding:3px 6px;background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:6px}
+body.flat .by.own{display:inline} body.flat main{padding-bottom:60px}
+.asked{color:var(--info-fg)} body:not(.flat) .asked{display:none}
