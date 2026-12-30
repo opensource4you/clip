@@ -1,7 +1,7 @@
 #!/bin/bash
 # 在一台機器上同時跑 Comet 的 Spark SQL 和 Iceberg 測試，照 Comet 自己的 dev/local-ci.sh。
 #
-# 用法: run_tests.sh <comet 目錄> <輸出目錄> <all|spark|iceberg> <要不要加跑 sql_hive: true|false>
+# 用法: run_tests.sh <comet 目錄> <輸出目錄> <all|spark|iceberg>
 #   需要 JAVA_HOME (JDK 17)、cargo、protoc、clang。版本和分組都由 local-ci.sh 從該分支的 ci.yml 讀，這裡不寫死。
 #
 # 輸出目錄裡會有:
@@ -16,7 +16,7 @@
 # 這裡先準備好一份，每組各複製一份同時跑，跟官方 CI 每組各用一台機器的意思一樣。
 set -uo pipefail
 
-comet=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); suite=$3; hive=$4
+comet=$(realpath "$1"); mkdir -p "$2"; out=$(realpath "$2"); suite=$3
 work=${COMET_CI_WORK:-$PWD/comet-ci-work}
 mkdir -p "$work" "$out/logs" "$out/reports"
 work=$(realpath "$work")
@@ -72,8 +72,8 @@ prepare() {
     exit 1
 }
 
+# catalyst 和 sql_core，跟官方 PR 測試一樣。sql_hive 官方在合併前才跑，這裡不跑
 spark_target=core
-[ "$hive" = true ] && spark_target=all
 # Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
 [ "$suite" = spark ] || prepare iceberg
 [ "$suite" = iceberg ] || prepare spark "$spark_target"

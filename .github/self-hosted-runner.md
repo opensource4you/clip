@@ -87,7 +87,7 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
 | `account` | PR 作者的 GitHub 帳號（fork 的名字要是 `datafusion-comet`） |
 | `branch` | PR 的分支 |
 
-`suite` 用預設的 `all` 就跟官方在 PR 上跑的 Spark SQL 和 Iceberg 一樣。`hive` 是官方在合併前才跑的 sql_hive，改到 Hive 相關的程式再勾。
+`suite` 用預設的 `all` 就跟官方在 PR 上跑的 Spark SQL 和 Iceberg 一樣，不包含官方在合併前才跑的 sql_hive。
 
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
