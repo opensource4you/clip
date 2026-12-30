@@ -1,0 +1,37 @@
+{
+  "kafka": {
+    "repos": ["apache/kafka", "apache/kafka-site"],
+    "slack": "apache-kafka",
+    "slack_url": "https://opensource4you.slack.com/archives/C06MSQ9V4F3"
+  },
+  "yunikorn": {
+    "repos": ["apache/yunikorn-core", "apache/yunikorn-k8shim", "apache/yunikorn-release", "apache/yunikorn-scheduler-interface", "apache/yunikorn-site", "apache/yunikorn-web"],
+    "slack": "apache-yunikorn",
+    "slack_url": "https://opensource4you.slack.com/archives/C05PH5KB7NZ"
+  },
+  "airflow": {
+    "repos": ["apache/airflow"],
+    "slack": "apache-airflow",
+    "slack_url": "https://opensource4you.slack.com/archives/C07D4L435B5"
+  },
+  "ozone": {
+    "repos": ["apache/ozone"],
+    "slack": "apache-ozone",
+    "slack_url": "https://opensource4you.slack.com/archives/C07PLV9QNLF"
+  },
+  "datafusion": {
+    "repos": ["apache/datafusion"],
+    "slack": "apache-datafusion",
+    "slack_url": "https://opensource4you.slack.com/archives/C07JRH7J66N"
+  },
+  "flyte": {
+    "repos": ["flyteorg/flyte"],
+    "slack": "flyte",
+    "slack_url": "https://opensource4you.slack.com/archives/C0BDT2B04D9"
+  },
+  "sglang": {
+    "repos": ["sgl-project/sglang"],
+    "slack": "sglang",
+    "slack_url": "https://opensource4you.slack.com/archives/C0BR07SG5CY"
+  }
+}

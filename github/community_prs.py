@@ -32,10 +32,12 @@ Auth: uses whatever `gh auth login` set up; no separate token needed.
 
 import argparse
 import datetime as dt
+import glob
 import hashlib
 import html
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -149,7 +151,8 @@ def build_query(authors, state, since, scope="", cursors=None, role="author", pe
     pageInfo {{ hasNextPage endCursor }}
     nodes {{ ... on PullRequest {{
       number title url isDraft createdAt updatedAt mergedAt state reviewDecision
-      author {{ login }}{checks}
+      authorAssociation additions deletions
+      author {{ __typename login }}{checks}
       repository {{ nameWithOwner }}
       labels(first: 6) {{ nodes {{ name }} }}
       comments {{ totalCount }}
@@ -402,372 +405,418 @@ VERDICT = {"APPROVED": ("✓ approved", "mv-ok", "approved"),
 
 
 SITE_NAME = "源來適你 Dashboard"   # 每一頁左上角的網站名，gcp_cost.html 也有寫
+SITE_URL = "https://opensource4you.github.io/clip/"
+SITE_ABOUT = "源來適你社群的成員在各個開源專案開了哪些 PR、哪些在等 review，每 30 分鐘更新一次。"
+JOIN_URL = "https://github.com/opensource4you/readme/issues/new?template=join.yml"
+SLACK_URL = "https://opensource4you.tw/slack/join"
+MENTOR_URL = "https://github.com/opensource4you/readme#比較熱鬧的專案"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLEEP_DAYS = 90     # requested mode: no activity at all for this long is folded away by default
+SMALL_LABELS = 3    # labels shown per PR; the rest go into a "+N"
+NOISE_LABELS = ("cncf-cla:", "release-note", "size/", "size:")   # say nothing a mentor needs, or are shown another way
 
 
-def render(result, repos, state, since, dispatch=None, nav=None, out_name="", role="author"):
-    e = html.escape
-    navhtml = ""
-    if nav:
-        items = []
-        for label, href in nav:
-            cur = os.path.basename(href) == os.path.basename(out_name)
-            items.append(f'<b>{e(label)}</b>' if cur else f'<a href="{e(href)}">{e(label)}</a>')
-        navhtml = '<nav class="pages">' + " · ".join(items) + '</nav>'
+def load_projects(path=os.path.join(HERE, "projects.json")):
+    """projects.json: several repos that belong to one project, and that project's public Slack channel.
+    A repo that isn't listed is a project of its own, named after the repo."""
     try:
-        from zoneinfo import ZoneInfo
-        now = dt.datetime.now(ZoneInfo("Asia/Taipei")).strftime("%Y-%m-%d %H:%M (Taipei)")
-    except Exception:
-        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    refresh = ""
-    if dispatch:
-        repo, wf = dispatch
-        refresh = (f' · <a href="https://github.com/{e(repo)}/actions/workflows/{e(wf)}" target="_blank" '
-                   f'title="Run workflow there to refresh this page">&#8635; refresh via Actions</a>')
-    revmode = role == "reviewer"
-    reqmode = role == "requested"
-    title = ("Reviews" if revmode else "Review requests" if reqmode
-             else "All PRs" if state == "any" else f"{state.capitalize()} PRs") + (f" since {since}" if since else "")
-    stale_key = "updatedAt"
-    openmode = state == "open"
-    mode = "review" if revmode else "open" if openmode else "done"
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
 
-    def took(p):
-        """days from opening to merge (or to last update for closed-unmerged)."""
-        end = p.get("mergedAt") or p["updatedAt"]
-        a = dt.datetime.fromisoformat(p["createdAt"].replace("Z", "+00:00"))
-        b = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
-        return max(0, (b - a).days)
 
-    def by(p):
-        pa = (p.get("author") or {}).get("login") or "ghost"
-        return pa, f'<span class="by">by <a href="https://github.com/{e(pa)}" target="_blank">{e(pa)}</a></span> '
+PROJECTS = load_projects()
+PROJECT_OF = {r.lower(): name for name, p in PROJECTS.items() for r in p.get("repos", [])}
 
-    counted = " PRs reviewed by " if revmode else " PRs waiting for a review from " if reqmode else " PRs from "
-    sumcols = ('<th data-k="ap" title="PRs where their standing review is an approval">approved</th><th data-k="rp" title="distinct repos">repos</th>' if revmode else
-               f'<th data-k="nr">no review</th><th data-k="st" title="no progress for {WAIT_DAYS}+ days">idle ≥{WAIT_DAYS}d</th>' if openmode else
-               '<th data-k="rp" title="distinct repos">repos</th><th data-k="ad" title="average days from open to merge">avg days</th>')
-    # dropdown lists every configured repo; ones without PRs in this page are marked
-    counts = {}
-    for prs in result.values():
-        for p in prs:
-            counts[p["repository"]["nameWithOwner"]] = counts.get(p["repository"]["nameWithOwner"], 0) + 1
-    all_repos = sorted(set(repos) | set(counts), key=str.lower)
-    options = "".join(f'<option value="{e(r)}">{e(r)}{"" if counts.get(r) else " (0)"}</option>' for r in all_repos)
 
-    body = []
-    for login, prs in sorted(result.items(), key=lambda kv: (-len(kv[1]), kv[0].lower())):
-        if not prs:
+def project_of(repo):
+    return PROJECT_OF.get(repo.lower(), repo.split("/")[-1])
+
+
+def is_bot(author):
+    login = (author or {}).get("login") or ""
+    return (author or {}).get("__typename") == "Bot" or login.endswith("[bot]") or login in ("dependabot", "renovate", "github-actions")
+
+
+def activity(pr):
+    """(people who reviewed this open PR, newest first; what happened last, as {"who", "what", "at"}) from the fetched timeline."""
+    seen, last = [], None
+    author = ((pr.get("author") or {}).get("login") or "").lower()
+    events = []
+    for n in (pr.get("timelineItems") or {}).get("nodes") or []:
+        if not n:
             continue
-        balls = {p["url"]: ball(p) for p in prs}
-        mine = {p["url"]: submitted(p) for p in prs} if revmode else {}
-        if revmode:
-            # most recently reviewed first
-            prs = sorted(prs, key=lambda p: mine[p["url"]][-1]["submittedAt"] if mine[p["url"]] else "", reverse=True)
-        elif openmode:
-            # the PR that has gone longest without progress first; drafts last
-            def order(p):
-                b = balls[p["url"]]
-                if b:
-                    return (0, b[1], p["updatedAt"])
-                return (1, "", p["updatedAt"])
-            prs = sorted(prs, key=order)
-        else:
-            prs = sorted(prs, key=lambda p: p["updatedAt"], reverse=True)
-        body.append(
-            f'<tr class="grp" id="u-{e(login)}" data-login="{e(login)}"><td colspan="7">'
-            f'<a href="https://github.com/{e(login)}" target="_blank">{e(login)}</a> <small></small> <span class="gstat"></span></td></tr>')
-        for p in prs:
-            lab, cls = review_label(p)
-            repo = p["repository"]["nameWithOwner"]
-            b = balls[p["url"]]
-            whose, wait = (b[0], days_ago(b[1])) if b else ("", 0)
-            if b:
-                stale = wait >= WAIT_DAYS
-            else:   # drafts, or results cached before the timeline was fetched
-                stale = p["state"] == "OPEN" and not p["isDraft"] and days_ago(p[stale_key]) >= WAIT_DAYS
-            labels = " ".join(f'<span class="lbl">{e(l["name"])}</span>' for l in p["labels"]["nodes"])
-            flags, ftext = [], []
-            sc = " stale" if stale else ""
-            if whose:
-                flags.append(f'<span class="fl wait-r{sc}" title="no progress for {wait} days">⏳ {wait}d</span>')
-                if stale:
-                    ftext.append("idle")
-            if p["state"] == "OPEN":
-                ci = ci_state(p)
-                if ci == "FAILURE":
-                    flags.append('<span class="fl ci-bad" title="latest commit: checks failed">✗ CI</span>'); ftext.append("ci failed")
-                elif ci == "PENDING":
-                    flags.append('<span class="fl ci-wait" title="latest commit: checks running">… CI</span>'); ftext.append("ci pending")
-                elif ci == "SUCCESS":
-                    flags.append('<span class="fl ci-ok" title="latest commit: checks passed">✓ CI</span>'); ftext.append("ci passed")
-                if p.get("mergeable") == "CONFLICTING":
-                    flags.append('<span class="fl conflict" title="has merge conflicts, needs rebase">⚠ conflict</span>'); ftext.append("conflict")
-            conflict = int(p.get("mergeable") == "CONFLICTING" and p["state"] == "OPEN")
-            days = took(p)
-            byline, mv, todo, ncol = "", "", 0, f'<td class="n">{p["comments"]["totalCount"]}</td>'
-            if revmode:
-                subs = mine[p["url"]]
-                mv = verdict(subs)
-                if mv:
-                    vtext, vcls, vword = VERDICT.get(mv, (mv.lower(), "mv-c", mv.lower()))
-                    flags.insert(0, f'<span class="fl mv {vcls}" title="their standing review on this PR; click to show only these">{e(vtext)}</span>')
-                    ftext.append(vword)
-                # still open and not approved by this reviewer: the PRs they may still owe a look,
-                # whatever the PR's overall status says (others may already have approved it)
-                todo = int(p["state"] == "OPEN" and not p["isDraft"] and mv != "APPROVED")
-                if todo:
-                    flags.append('<span class="fl todo" title="still open and not approved by them; click to show only these">● pending</span>')
-                    ftext.append("pending")
-                pa, byline = by(p)
-                ftext.append(pa)
-                ncol = f'<td class="n">{len(subs)}</td>'
-                last = subs[-1]["submittedAt"] if subs else p["updatedAt"]
-                tail = (f'<td class="n">{days_ago(last)}d</td>'
-                        f'<td class="n">{days_ago(p["updatedAt"])}d</td>')
-            elif openmode:
-                if reqmode:   # the group is the requested reviewer, so say who wrote the PR
-                    pa, byline = by(p)
-                    ftext.append(pa)
-                tail = (f'<td class="n">{days_ago(p["createdAt"])}d</td>'
-                        f'<td class="n">{days_ago(p["updatedAt"])}d</td>')
-            else:
-                end = p.get("mergedAt") or p["updatedAt"]
-                tail = f'<td class="n">{days}d</td><td class="n">{days_ago(end)}d</td>'
-            body.append(
-                f'<tr class="pr" data-login="{e(login)}" data-repo="{e(repo)}" data-status="{e(lab)}" data-stale="{int(stale)}" data-conflict="{conflict}" data-days="{days}" data-mine="{mv}" data-todo="{todo}" '
-                f'data-text="{e(login)} {e(repo)} {e(p["title"])} {e(lab)} {e(" ".join(ftext))}">'
-                f'<td class="repo">{e(repo.split("/")[-1])}</td>'
-                f'<td class="num"><a href="{e(p["url"])}" target="_blank">#{p["number"]}</a></td>'
-                f'<td class="title"><span class="mrepo">{e(repo.split("/")[-1])}</span>{e(p["title"])}<div>{byline}{labels}</div></td>'
-                f'<td><span class="st {cls}">{e(lab)}</span>{"".join(flags)}</td>'
-                + ncol + tail + '</tr>')
-    if revmode:
-        heads = ('<th class="n" title="reviews they submitted on this PR">reviews</th>'
-                 '<th class="n" title="their last review, days ago">reviewed</th><th class="n">updated</th>')
-    elif openmode:
-        heads = '<th title="comments">💬</th><th class="n">opened</th><th class="n">updated</th>'
-    else:
-        heads = ('<th title="comments">💬</th><th class="n" title="days from open to merge">took</th>'
-                 '<th class="n" title="merged how long ago">merged</th>')
-    main_table = ('<table class="prs"><colgroup><col class="c-repo"><col class="c-num"><col class="c-title">'
-                  '<col class="c-st"><col class="c-n"><col class="c-n"><col class="c-n"></colgroup>'
-                  '<thead><tr><th class="repo">repo</th><th>#</th><th>title</th><th>status</th>'
-                  + heads
-                  + '</tr></thead><tbody>'
-                  + "".join(body) + '</tbody></table>')
+        t = n.get("__typename")
+        if t == "PullRequestCommit":
+            events.append((n["commit"]["committedDate"], (pr.get("author") or {}).get("login") or "ghost", "push"))
+            continue
+        a, when = n.get("author") or {}, n.get("submittedAt") if t == "PullRequestReview" else n.get("createdAt")
+        if not when or not a.get("login") or is_bot(a):
+            continue
+        what = "comment" if t == "IssueComment" else {"APPROVED": "approve", "CHANGES_REQUESTED": "request changes"}.get(n.get("state"), "review")
+        events.append((when, a["login"], what))
+        if t == "PullRequestReview" and a["login"].lower() != author:
+            seen.append((when, a["login"]))
+    if events:
+        at, who, what = max(events)
+        last = {"who": who, "what": what, "at": at}
+    names = []
+    for _, who in sorted(seen, reverse=True):
+        if who not in names:
+            names.append(who)
+    return names, last
 
-    return f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{e(title)} · {SITE_NAME}</title>
+
+def next_step(d):
+    """One line for the author of an open PR: what to do now."""
+    if d["draft"]:
+        return "還是 draft。準備好就按 Ready for review，reviewer 才會開始看"
+    todo = []
+    if d["ci"] == "failed":
+        todo.append("CI 沒過，先看是哪個測試")
+    if d["conflict"]:
+        todo.append("有 conflict，要 rebase")
+    if d["turn"] == "author":
+        todo.append("reviewer 要求修改，還沒改完" if d["status"] == "changes requested" else "有人看過或留言了，還沒回")
+    if d["turn"] == "author" and d["wait"] >= SLEEP_DAYS:
+        todo.append(f"超過 {SLEEP_DAYS} 天沒動了，還要做就回一下，不做可以先關掉")
+    if todo:
+        return "；".join(todo)
+    if d["turn"] == "merge":
+        return "有人 approve 了，可以問 committer 還差什麼才能 merge"
+    if d["turn"] == "reviewer":
+        return ("等很久了，可以到 Slack 請大家幫忙看" if d["wait"] >= 7 else "等 reviewer，這幾天先放著就好")
+    return ""
+
+
+def describe(login, p, role, members=()):
+    """Everything the pages, the JSON and the AI-readable lists say about one PR in login's group."""
+    status, cls = review_label(p)
+    author = (p.get("author") or {}).get("login") or "ghost"
+    is_open = p["state"] == "OPEN"
+    draft = bool(is_open and (p["isDraft"] or WIP.search(p["title"])))   # [WIP] in the title means the same as a draft
+    b = None if draft else ball(p)
+    reviewers, last = activity(p) if is_open else ([], None)
+    d = {
+        "login": login, "author": author, "repo": p["repository"]["nameWithOwner"], "number": p["number"],
+        "title": p["title"], "url": p["url"], "state": p["state"].lower(), "status": status,
+        "project": project_of(p["repository"]["nameWithOwner"]), "draft": draft,
+        "turn": b[0] if b else "draft" if draft else "", "since": b[1] if b else "",
+        "wait": days_ago(b[1]) if b else 0,
+        "ci": {"SUCCESS": "passed", "FAILURE": "failed", "PENDING": "pending"}.get(ci_state(p), "") if is_open else "",
+        "conflict": bool(is_open and p.get("mergeable") == "CONFLICTING"),
+        "created": p["createdAt"], "updated": p["updatedAt"], "merged": p.get("mergedAt") or "",
+        "comments": p["comments"]["totalCount"], "labels": [l["name"] for l in p["labels"]["nodes"]],
+        "additions": p.get("additions"), "deletions": p.get("deletions"),
+        "first": p.get("authorAssociation") in ("FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER") and p["state"] != "MERGED",
+        "bot": is_bot(p.get("author")), "member": author.lower() in members,
+        "reviewers": reviewers, "last": last, "cls": cls,
+    }
+    if b:
+        d["stale"] = d["wait"] >= WAIT_DAYS
+    else:   # drafts, or results cached before the timeline was fetched
+        d["stale"] = is_open and not draft and days_ago(p["updatedAt"]) >= WAIT_DAYS
+    if role == "reviewer":
+        subs = submitted(p)
+        mv = verdict(subs)
+        d.update(verdict=mv, my_reviews=len(subs), reviewed=subs[-1]["submittedAt"] if subs else p["updatedAt"],
+                 # still open and not approved by this reviewer: the PRs they may still owe a look,
+                 # whatever the PR's overall status says (others may already have approved it)
+                 pending=bool(is_open and not p["isDraft"] and mv != "APPROVED"))
+    if role == "author" and is_open:
+        d["next"] = next_step(d)
+    return d
+
+
+def took(d):
+    """days from opening to merge (or to last update for closed-unmerged)."""
+    a, b = (dt.datetime.fromisoformat(x.replace("Z", "+00:00")) for x in (d["created"], d["merged"] or d["updated"]))
+    return max(0, (b - a).days)
+
+
+def arrange(prs, role, state):
+    """Order inside one person's group."""
+    if role == "reviewer":     # most recently reviewed first
+        return sorted(prs, key=lambda d: d["reviewed"], reverse=True)
+    if state == "open":        # the PR that has gone longest without progress first; drafts last
+        return sorted(prs, key=lambda d: (0, d["since"], d["updated"]) if d["since"] else (1, "", d["updated"]))
+    return sorted(prs, key=lambda d: d["updated"], reverse=True)
+
+
+def web_assets(ext, group="pages"):
+    """CSS or JS put inside the page, so one HTML file is enough: every web/<group>/*.<ext> in name order."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(HERE, "web", group, "*." + ext))):
+        with open(path, encoding="utf-8") as f:
+            out.append(f.read())
+    return "".join(out)
+
+
+def esc(s):
+    return html.escape(str(s))
+
+
+def title_html(s):
+    """PR titles use `code` a lot; show it as code."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", esc(s))
+
+
+def date_cell(iso):
+    return f'<td class="n" title="{esc(iso[:10])}">{days_ago(iso)}d</td>'
+
+
+def user_link(login):
+    return f'<a href="https://github.com/{esc(login)}" target="_blank" rel="noopener">{esc(login)}</a>'
+
+
+def nav_html(nav, out_name):
+    items = []
+    for label, href in nav or []:
+        cur = os.path.basename(href) == os.path.basename(out_name)
+        items.append(f'<a href="{esc(href)}"{" aria-current=page" if cur else ""}>{esc(label)}</a>')
+    return '<nav class="pages" aria-label="頁面">' + "".join(items) + "</nav>" if items else ""
+
+
+ICON = ("data:image/svg+xml," + "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230645ad'/%3E"
+        "%3Cg fill='none' stroke='%23fff' stroke-width='2.6'%3E%3Ccircle cx='10' cy='9' r='3'/%3E%3Ccircle cx='10' cy='23' r='3'/%3E%3Ccircle cx='22' cy='23' r='3'/%3E"
+        "%3Cpath d='M10 12v8M22 20v-6a5 5 0 0 0-5-5h-2'/%3E%3C/g%3E%3C/svg%3E")
+
+ABOUT = f'''<dialog id="about" aria-labelledby="about-t"><form method="dialog"><button class="x" aria-label="關閉">×</button></form>
+<h2 id="about-t">這個網站怎麼看</h2>
+<p>{SITE_ABOUT}名單是 GitHub 上 <a href="https://github.com/opensource4you" target="_blank" rel="noopener">opensource4you</a> 組織的成員。</p>
+<h3>想讓自己的 PR 出現在這裡</h3>
+<p>用你的 GitHub 帳號<a href="{esc(JOIN_URL)}" target="_blank" rel="noopener">開一張申請單</a>，收到邀請後按接受，之後開的 PR 就會自動列進來。還沒進 Slack 的話，<a href="{SLACK_URL}" target="_blank" rel="noopener">從這裡加入</a>；想知道每個專案該找誰，看 <a href="{MENTOR_URL}" target="_blank" rel="noopener">mentor 名單</a>。</p>
+<h3>標記是什麼意思</h3>
+<dl>
+<dt>等 reviewer</dt><dd>作者最後有動作（開 PR、push、回覆），正在等別人看。天數從還沒人回應的那一次算起。</dd>
+<dt>等作者</dt><dd>最後是別人 review 或留言，輪到作者處理。</dd>
+<dt>等 merge</dt><dd>已經有人 approve，剩下 merge。</dd>
+<dt>紅色的天數</dt><dd>超過 {WAIT_DAYS} 天沒有進展。</dd>
+<dt>no review</dt><dd>還沒有任何人交過 review。</dd>
+<dt>🌱 第一次</dt><dd>作者還沒有 commit 進過這個 repo，很需要有人帶一下。</dd>
+<dt>+12 −3</dt><dd>改了幾行，想先看小的可以用「排隊」再選「改動最小」。</dd>
+</dl>
+<h3>小技巧</h3>
+<p>按 <kbd>/</kbd> 直接搜尋，可以打好幾個字，前面加 <code>-</code> 是排除，例如 <code>kafka streams -draft</code>。篩選條件會寫在網址上，複製網址給別人就看到一樣的畫面。</p>
+<h3>給 AI 和程式讀</h3>
+<p>請 AI 掃 PR 時給它 <a href="llms.txt">llms.txt</a>，裡面有每個專案的精簡清單和 JSON，不用讀整個網頁。</p>
+</dialog>'''
+
+
+def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed="", conf=None, css="", page=""):
+    """The frame every generated page shares."""
+    og = f'<meta property="og:title" content="{esc(title)} · {SITE_NAME}"><meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="{SITE_NAME}">'
+    with open(os.path.join(HERE, "web", "shell.js"), encoding="utf-8") as f:
+        shell_js = f.read()
+    conf_json = json.dumps(conf or {}, ensure_ascii=False).replace("</", "<\\/")
+    alt = f'<link rel="alternate" type="application/json" href="{esc(feed)}">' if feed else ""
+    return f'''<!doctype html><html lang="zh-Hant"{f' class="{page}"' if page else ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} · {SITE_NAME}</title>
+<meta name="description" content="{esc(desc)}">{og}{alt}
+<link rel="icon" href="{ICON}">
 <script>try{{var t=localStorage.getItem('cprs.theme');if(t)document.documentElement.setAttribute('data-theme',t);}}catch(e){{}}</script>
 <style>
-:root{{--bg:#fafafa;--fg:#222;--muted:#666;--faint:#888;--panel:#fff;--head:#f0f0f0;--head-hover:#e6e6e6;--grp:#f7f7f7;--line:#e5e5e5;--line2:#ddd;
-  --link:#0645ad;--lbl-bg:#eef;--lbl-fg:#336;--ok-bg:#dcf5dc;--ok-fg:#166016;--warn-bg:#fff0cc;--warn-fg:#7a5200;--bad-bg:#fde0e0;--bad-fg:#8a1c1c;
-  --info-bg:#e0ecfd;--info-fg:#1c4a8a;--muted-bg:#eee;--red:#b00;--input-bg:#fff;--input-bd:#ccc}}
-:root:not([data-theme="light"]){{color-scheme:light}}
-@media (prefers-color-scheme:dark){{:root:not([data-theme="light"]){{--bg:#111418;--fg:#e4e6ea;--muted:#9aa0a8;--faint:#7c838c;--panel:#1a1e24;--head:#232931;--head-hover:#2c333d;--grp:#20252c;--line:#2a3039;--line2:#3a414b;
-  --link:#7ab3ff;--lbl-bg:#263048;--lbl-fg:#b7c6ef;--ok-bg:#1b3a22;--ok-fg:#8fdc9a;--warn-bg:#3d3112;--warn-fg:#f0c86a;--bad-bg:#45201f;--bad-fg:#ff9b94;
-  --info-bg:#1d3150;--info-fg:#9cc3ff;--muted-bg:#2b3037;--red:#ff7b72;--input-bg:#1a1e24;--input-bd:#3a414b;color-scheme:dark}}}}
-:root[data-theme="dark"]{{--bg:#111418;--fg:#e4e6ea;--muted:#9aa0a8;--faint:#7c838c;--panel:#1a1e24;--head:#232931;--head-hover:#2c333d;--grp:#20252c;--line:#2a3039;--line2:#3a414b;
-  --link:#7ab3ff;--lbl-bg:#263048;--lbl-fg:#b7c6ef;--ok-bg:#1b3a22;--ok-fg:#8fdc9a;--warn-bg:#3d3112;--warn-fg:#f0c86a;--bad-bg:#45201f;--bad-fg:#ff9b94;
-  --info-bg:#1d3150;--info-fg:#9cc3ff;--muted-bg:#2b3037;--red:#ff7b72;--input-bg:#1a1e24;--input-bd:#3a414b;color-scheme:dark}}
-body{{font:14px/1.45 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;margin:24px auto;padding:0 24px;max-width:1900px;color:var(--fg);background:var(--bg)}}
-a{{color:var(--link)}}
-body.onerepo .c-repo{{width:0}} body.onerepo td.repo,body.onerepo th.repo{{padding:0;font-size:0;overflow:hidden}}
-body.onerepo .summary th[data-k="rp"],body.onerepo .summary td.rp{{display:none}}
-h1{{font-size:20px;margin:0 0 4px}} .sub{{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}} .meta{{color:var(--muted);margin-bottom:16px}}
-table{{border-collapse:collapse;width:100%;background:var(--panel)}} th,td{{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}}
-th{{background:var(--head);font-weight:600}} th.n,td.n{{text-align:right;white-space:nowrap}} td.repo{{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.prs{{table-layout:fixed}} .prs thead th{{position:sticky;top:0;z-index:2}}
-.c-repo{{width:150px}} .c-num{{width:70px}} .c-st{{width:150px}} .c-n{{width:70px}}
-.prs td.title{{overflow-wrap:anywhere}}
-tr.grp td{{background:var(--grp);border:0;box-shadow:inset 4px 0 0 var(--link),inset 0 2px 0 var(--line2),inset 0 -1px 0 var(--line);padding:12px 10px 10px 14px;font-weight:600;font-size:17px}}
-tr.grp{{position:sticky;top:var(--thead-h,37px);z-index:1}}
-tr.grp.hit td{{animation:hit 1.6s ease-out}} @keyframes hit{{0%,40%{{background:var(--info-bg)}}100%{{background:var(--grp)}}}}
-.summary tr.cur td{{background:var(--info-bg)}} .summary tr.cur a{{font-weight:600}} tr.grp small{{color:var(--faint);font-weight:normal}} .gstat{{font-weight:normal;font-size:12px;margin-left:10px}} .gstat b{{font-weight:600;margin-right:10px}} .gstat .nr{{color:var(--bad-fg)}} .gstat .sl{{color:var(--red)}}
-.lbl{{display:inline-block;font-size:11px;background:var(--lbl-bg);color:var(--lbl-fg);border-radius:10px;padding:0 7px;margin:2px 4px 0 0}}
-.st{{white-space:nowrap;font-size:12px;border-radius:4px;padding:1px 6px}}
-.ok{{background:var(--ok-bg);color:var(--ok-fg)}} .warn{{background:var(--warn-bg);color:var(--warn-fg)}} .bad{{background:var(--bad-bg);color:var(--bad-fg)}}
-.info{{background:var(--info-bg);color:var(--info-fg)}} .muted{{background:var(--muted-bg);color:var(--muted)}} .stale{{color:var(--red);font-weight:600}}
-#q,#repo{{padding:6px 8px;font-size:14px;margin:0 8px 12px 0;background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px}} #q{{width:320px}}
-.layout{{display:grid;grid-template-columns:minmax(300px,380px) minmax(0,1fr);gap:20px;align-items:start}}
-.layout main{{padding-bottom:calc(100vh - 160px)}}
-.side{{position:sticky;top:12px;max-height:calc(100vh - 24px);display:flex;flex-direction:column}}
-.side .head{{flex:none}} .side .people{{flex:1;min-height:0;overflow-y:auto}}
-.side .summary thead th{{position:sticky;top:0;z-index:1}}
-.side #repo,.side #q{{display:block;width:100%;box-sizing:border-box;margin:0 0 8px}} .side #count{{margin:0 0 10px;font-size:12px}}
-tr.grp{{scroll-margin-top:var(--thead-h,37px)}}
-.summary{{width:100%}} .summary td:nth-child(n+2),.summary th:nth-child(n+2){{text-align:right}}
-.summary th{{cursor:pointer;user-select:none;white-space:nowrap}} .summary th:hover{{background:var(--head-hover)}} .summary th.on::after{{content:" ↓";color:var(--muted)}} .summary th.on.asc::after{{content:" ↑"}}
-#count{{color:var(--muted)}}
-.prs .st,.prs .mv,.prs .todo{{cursor:pointer}} .prs .st:hover,.prs .mv:hover,.prs .todo:hover{{text-decoration:underline}}
-.todo{{color:var(--info-fg)}}
-#fchip{{margin:0 0 10px;font-size:12px}} #fchip[hidden]{{display:none}}
-#fchip button{{font:inherit;padding:1px 4px 1px 8px;cursor:pointer;background:var(--info-bg);color:var(--info-fg);border:0;border-radius:10px}}
-.mrepo{{display:none}}
-.fl{{display:block;font-size:11px;margin-top:3px;white-space:nowrap}} .ci-bad,.conflict{{color:var(--red);font-weight:600}} .ci-wait{{color:var(--warn-fg)}} .ci-ok{{color:var(--ok-fg)}}
-.wait-r{{color:var(--info-fg)}} .fl.stale{{color:var(--red);font-weight:600}}
-.gstat .cf{{color:var(--red)}} .gstat .ap,.mv-ok{{color:var(--ok-fg)}} .gstat .cr,.mv-cr{{color:var(--warn-fg)}} .mv-c{{color:var(--muted)}}
-.by{{color:var(--muted);font-size:12px;margin-right:6px}}
-nav.pages{{margin:0 0 10px;font-size:14px}} nav.pages b{{padding:2px 8px;background:var(--head-hover);border-radius:4px}} nav.pages a{{padding:2px 8px}} nav.pages a,nav.pages b{{white-space:nowrap}}
-#theme{{float:right;font-size:12px;padding:2px 8px;cursor:pointer;background:var(--input-bg);color:var(--muted);border:1px solid var(--input-bd);border-radius:4px}}
-@media (max-width:1000px){{
-  .layout main{{padding-bottom:0}}
-  .layout{{display:block}} .side{{position:static;max-height:none;display:block;margin-bottom:20px}} .side .people{{overflow:visible}}
-}}
-@media (max-width:700px){{
-  body{{margin:12px auto;padding:0 10px;font-size:13px}}
-  h1{{font-size:17px}} .meta{{font-size:12px}}
-  #repo,#q{{width:100%;box-sizing:border-box;margin:0 0 8px}} #count{{display:block;margin-bottom:8px;font-size:12px}}
-  .summary{{width:100%;min-width:0}}
-  th,td{{padding:5px 6px}}
-  .c-repo,.c-n:nth-child(5),.c-n:nth-child(6){{width:0}}
-  td.repo,th.repo,.prs td:nth-child(5),.prs th:nth-child(5),.prs td:nth-child(6),.prs th:nth-child(6){{padding:0;font-size:0;overflow:hidden}}
-  .c-num{{width:56px}} .c-st{{width:88px}} .c-n:nth-child(7){{width:64px}} .prs th{{font-size:12px}}
-  .st{{white-space:normal;font-size:11px}}
-  .mrepo{{color:var(--faint);font-size:11px}}
-  .lbl{{font-size:10px;margin-top:1px}} .prs td.title div{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-  .mrepo{{display:block;margin:0}}
-  tr.grp td{{font-size:15px}} tr.grp{{position:static}}
-}}
-</style></head><body>
+{web_assets("css")}{css}</style></head><body>
+<a class="skip" href="#main">跳到內容</a>
 <div class="layout">
-<aside class="side">
-<div class="head">
-<button id="theme" title="theme: auto / light / dark">◐ auto</button>
+<aside class="side"><div class="head">
+<div class="tools"><button id="about-b" type="button">說明</button><button id="theme" type="button" title="顏色：跟系統 / 淺色 / 深色">跟系統</button></div>
 <h1>{SITE_NAME}</h1>
-<h2 class="sub">{e(title)}</h2>
-{navhtml}<div class="meta"><span title="{e(", ".join(repos))}">{len(repos)} repos</span> · generated {now}{refresh}</div>
-<select id="repo"><option value="">all repos</option>{options}</select>
-<input id="q" placeholder="filter: login / title / status">
-<div id="count"></div>
+{nav_html(nav, out_name)}
+<h2 class="sub">{esc(title)}</h2>
+<p class="desc">{esc(desc)}</p>
+<div class="meta"><time id="built" datetime="{now.isoformat(timespec="seconds")}">generated {now.strftime("%Y-%m-%d %H:%M")} (Taipei)</time>{refresh} · <a href="llms.txt" title="精簡清單和 JSON，請 AI 掃 PR 時給它這個">給 AI 讀的版本</a></div>
+{head}</aside>
+{body}
+</div>
+{ABOUT}
+<script>
+var CPRS={conf_json};
+{shell_js}{scripts}</script></body></html>'''
+
+
+def taipei_now():
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("Asia/Taipei"))
+    except Exception:
+        return dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
+
+
+def refresh_link(dispatch):
+    if not dispatch:
+        return ""
+    repo, wf = dispatch
+    return (f' · <a href="https://github.com/{esc(repo)}/actions/workflows/{esc(wf)}" target="_blank" rel="noopener" '
+            f'title="到 GitHub Actions 按 Run workflow，幾分鐘後這頁就會更新">馬上更新</a>')
+
+
+TURN = {"reviewer": "等 reviewer", "author": "等作者", "merge": "等 merge"}
+
+
+def page_text(role, state, since):
+    """(title, one-line description, text between the PR count and the people count)"""
+    if role == "reviewer":
+        return "已 review", f"社群成員從 {since} 起 review 過的別人的 PR，依 reviewer 分組。" if since else "社群成員 review 過的別人的 PR。", " 個 PR，review 的有 "
+    if role == "requested":
+        return "等我們 review", "GitHub 上指定社群成員 review、還沒交 review 的 PR，依被指定的人分組。交出 review 後就會從這裡消失。", " 個 PR，被指定的有 "
+    if state == "open":
+        return "Open PR", "社群成員開的、還沒 merge 的 PR。每個人底下最久沒進展的排最前面。", " 個 PR，來自 "
+    if state == "merged":
+        return "已 merge", f"社群成員從 {since} 起 merge 進各個專案的 PR。" if since else "社群成員 merge 進各個專案的 PR。", " 個 PR，來自 "
+    return ("所有 PR" if state == "any" else f"{state.capitalize()} PR") + (f"（{since} 起）" if since else ""), "社群成員的 PR。", " 個 PR，來自 "
+
+
+def render(result, repos, state, since, dispatch=None, nav=None, out_name="", role="author", members=(), feed=""):
+    e = esc
+    revmode, reqmode, openmode = role == "reviewer", role == "requested", state == "open"
+    mode = "review" if revmode else "open" if openmode else "done"
+    title, desc, counted = page_text(role, state, since)
+    members = {m.lower() for m in (members or result)}
+    groups = {login: arrange([describe(login, p, role, members) for p in prs], role, state) for login, prs in result.items()}
+
+    sumcols = ('<th data-k="ap" title="目前的結論是 approve 的 PR">approved</th><th data-k="rp" title="幾個不同的 repo">repo</th>' if revmode else
+               f'<th data-k="nr" title="還沒有任何人 review">no review</th><th data-k="st" title="{WAIT_DAYS} 天以上沒有進展">≥{WAIT_DAYS} 天</th>' if openmode else
+               '<th data-k="rp" title="幾個不同的 repo">repo</th><th data-k="ad" title="從開 PR 到 merge 平均幾天">平均天數</th>')
+    # dropdown lists every configured repo; ones without PRs in this page are marked.
+    # Private repos never have PRs here (the token can't read them), so they are left out.
+    counts = {}
+    for prs in groups.values():
+        for d in prs:
+            counts[d["repo"]] = counts.get(d["repo"], 0) + 1
+    listed = sorted((r for r in set(repos) | set(counts) if not r.endswith("-private") or counts.get(r)), key=str.lower)
+    options = "".join(f'<option value="{e(name)}">{e(name)}（{n} 個 repo）</option>' for name, n in
+                      ((name, sum(project_of(r) == name for r in listed)) for name in PROJECTS) if n > 1)
+    options += "".join(f'<option value="{e(r)}">{e(r)}{"" if counts.get(r) else " (0)"}</option>' for r in listed)
+
+    personal = next((href for _, href in nav or [] if os.path.basename(href) == "me.html"), "")
+    body = []
+    for login, prs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0].lower())):
+        if not prs:
+            continue
+        link = f'<a class="own-page" href="{personal}?u={e(login)}">個人頁</a>' if personal else ""
+        body.append(
+            f'<tr class="grp" id="u-{e(login)}" data-login="{e(login)}"><td colspan="7">'
+            f'{user_link(login)} <small></small> <span class="gstat"></span>{link}</td></tr>')
+        body.extend(row_html(d, role, mode) for d in prs)
+    if revmode:
+        heads = ('<th class="n" title="這個人在這個 PR 交了幾次 review">次數</th>'
+                 '<th class="n" title="這個人最後一次 review 是幾天前">review</th><th class="n" title="PR 最後更新是幾天前">更新</th>')
+    elif openmode:
+        heads = ('<th class="n" title="改了幾行">改動</th><th class="n" title="幾天前開的">開了</th>'
+                 '<th class="n" title="最後更新是幾天前，push、留言、貼標籤都算">更新</th>')
+    else:
+        heads = ('<th class="n" title="改了幾行">改動</th><th class="n" title="從開 PR 到 merge 花了幾天">花了</th>'
+                 '<th class="n" title="幾天前 merge 的">merge</th>')
+    main = ('<main id="main" tabindex="-1"><div id="projects" hidden></div><div id="bar" hidden></div><div id="note" hidden></div>'
+            '<table class="prs"><colgroup><col class="c-repo"><col class="c-num"><col class="c-title">'
+            '<col class="c-st"><col class="c-n"><col class="c-n"><col class="c-n"></colgroup>'
+            '<thead><tr><th class="repo">repo</th><th>#</th><th>標題</th><th>狀態</th>' + heads
+            + '</tr></thead><tbody>' + "\n".join(body) + '</tbody></table>'
+            '<div id="empty" hidden></div></main>')
+    head = f'''<select id="repo" aria-label="只看哪個專案"><option value="">全部 {len(listed)} 個 repo</option>{options}</select>
+<input id="q" type="search" placeholder="搜尋：帳號、標題、#編號、狀態" aria-label="搜尋 PR">
+<div id="count" role="status"></div>
 <div id="fchip" hidden></div>
 </div>
-<div class="people"><table class="summary"><thead><tr><th data-k="login">login</th><th data-k="n">PRs</th>{sumcols}</tr></thead><tbody id="sum"></tbody></table></div>
-</aside>
-<main>{main_table}</main>
-</div>
-<script>
-(function(){{
-  var MODE='{mode}';
-  var q=document.getElementById('q'), sel=document.getElementById('repo'), sum=document.getElementById('sum'), cnt=document.getElementById('count');
-  var rows=Array.prototype.slice.call(document.querySelectorAll('tr.pr'));
-  var ths=Array.prototype.slice.call(document.querySelectorAll('.summary th')), sortKey='n', sortAsc=false;
-  ths.forEach(function(t){{t.addEventListener('click',function(){{
-    if(sortKey===t.dataset.k) sortAsc=!sortAsc; else {{sortKey=t.dataset.k; sortAsc=(sortKey==='login');}}
-    apply();
-  }});}});
-  function apply(){{
-    var v=q.value.toLowerCase(), repo=sel.value, per={{}}, shown=0;
-    rows.forEach(function(r){{
-      var ok=(!repo||r.dataset.repo===repo)&&(!fst||r.dataset[fst.k]===fst.v)&&r.dataset.text.toLowerCase().includes(v);
-      r.style.display=ok?'':'none';
-      if(!ok) return;
-      shown++;
-      var p=per[r.dataset.login]||(per[r.dataset.login]={{n:0,nr:0,st:0,cf:0,ap:0,cr:0,days:0,repos:{{}}}});
-      p.n++; if(r.dataset.status==='no review') p.nr++; if(r.dataset.stale==='1') p.st++; if(r.dataset.conflict==='1') p.cf++;
-      if(r.dataset.mine==='APPROVED') p.ap++; if(r.dataset.mine==='CHANGES_REQUESTED') p.cr++;
-      p.days+=(+r.dataset.days||0); p.repos[r.dataset.repo]=1;
-    }});
-    document.body.classList.toggle('onerepo',!!repo);
-    document.querySelectorAll('tr.grp').forEach(function(g){{
-      var p=per[g.dataset.login]||{{n:0,nr:0,st:0,cf:0,ap:0,cr:0,days:0}};
-      g.style.display=p.n?'':'none'; g.querySelector('small').textContent=p.n;
-      g.querySelector('.gstat').innerHTML=MODE==='review'
-        ?(p.ap?'<b class="ap">'+p.ap+' approved</b>':'')+(p.cr?'<b class="cr">'+p.cr+' changes requested</b>':'')
-        :MODE==='open'
-        ?(p.nr?'<b class="nr">'+p.nr+' no review</b>':'')+(p.st?'<b class="sl">'+p.st+' idle ≥{WAIT_DAYS}d</b>':'')+(p.cf?'<b class="cf">'+p.cf+' conflict</b>':'')
-        :(p.n?'<b>avg '+Math.round(p.days/p.n)+'d to merge</b>':'');
-    }});
-    Object.keys(per).forEach(function(l){{var p=per[l]; p.rp=Object.keys(p.repos).length; p.ad=p.n?Math.round(p.days/p.n):0;}});
-    var logins=Object.keys(per).sort(function(a,b){{
-      var d=sortKey==='login'?a.toLowerCase().localeCompare(b.toLowerCase()):per[a][sortKey]-per[b][sortKey];
-      if(!sortAsc)d=-d;
-      return d||a.toLowerCase().localeCompare(b.toLowerCase());
-    }});
-    ths.forEach(function(t){{t.classList.toggle('on',t.dataset.k===sortKey);t.classList.toggle('asc',sortAsc);}});
-    sum.innerHTML=logins.map(function(l){{var p=per[l];
-      var c=MODE==='review'?'<td>'+(p.ap||'')+'</td><td class="rp">'+p.rp+'</td>'
-           :MODE==='open'?'<td>'+(p.nr||'')+'</td><td>'+(p.st||'')+'</td>':'<td class="rp">'+p.rp+'</td><td>'+p.ad+'d</td>';
-      return '<tr data-login="'+l+'"><td><a href="#u-'+l+'">'+l+'</a></td><td>'+p.n+'</td>'+c+'</tr>';}}).join('');
-    cnt.textContent=shown+'{counted}'+logins.length+' people';
-    try{{localStorage.setItem('cprs.repo',repo);}}catch(e){{}}
-    curLogin=null; if(thead) spy();   // the list was rebuilt: re-mark who is on screen
-  }}
-  try{{var saved=localStorage.getItem('cprs.repo');if(saved&&sel.querySelector('option[value="'+saved+'"]'))sel.value=saved;}}catch(e){{}}
-  // click a status badge (or a reviewer's verdict, or "pending") to show only PRs with the same one; click again to clear
-  var fst=null, chip=document.getElementById('fchip');
-  function setStatus(f){{
-    fst=f; chip.hidden=!f;
-    chip.innerHTML=f?'<button title="clear">'+f.label.replace(/[&<>"]/g,'')+' &times;</button>':'';
-    apply();
-  }}
-  chip.addEventListener('click',function(){{setStatus(null);}});
-  document.querySelector('.prs').addEventListener('click',function(ev){{
-    var b=ev.target.closest('.st,.mv,.todo'), r=b&&b.closest('tr.pr'); if(!r) return;
-    var f=b.classList.contains('todo')?{{k:'todo',v:'1',label:b.textContent}}
-         :b.classList.contains('mv')?{{k:'mine',v:r.dataset.mine,label:b.textContent}}
-         :{{k:'status',v:r.dataset.status,label:b.textContent}};
-    setStatus(fst&&fst.k===f.k&&fst.v===f.v?null:f);
-    r.scrollIntoView({{block:'nearest'}});
-  }});
-  document.addEventListener('keydown',function(ev){{if(ev.key==='Escape'&&fst&&document.activeElement!==q) setStatus(null);}});
-  q.addEventListener('input',apply); sel.addEventListener('change',apply); apply();
+<details class="people" open><summary>依人看</summary><table class="summary"><thead><tr><th data-k="login">帳號</th><th data-k="n">PR</th>{sumcols}</tr></thead><tbody id="sum"></tbody></table></details>
+'''
+    # 表格上面那一排按鈕：tabs 一次選一個（data-turn），toggles 可以疊加（data-<欄位>="1"）
+    tabs = [["reviewer", "等 reviewer", "作者做完了，等別人看"], ["merge", "等 merge", "已經有人 approve"],
+            ["author", "等作者", "有人看過或留言了，輪到作者"], ["draft", "draft", "作者還沒準備好"]] if openmode else []
+    toggles = ([["first", "🌱 第一次", "作者還沒有 commit 進過這個 repo"]] if openmode else []) + (
+              [["todo", "還沒 approve", "PR 還開著，而且這個人還沒 approve"]] if revmode else []) + (
+              [["member", "夥伴的 PR", "PR 的作者也是社群成員"]] if revmode or reqmode else [])
+    conf = {"mode": mode, "role": role, "tabs": tabs, "toggles": toggles, "waitDays": WAIT_DAYS, "sleepDays": SLEEP_DAYS, "counted": counted,
+            "projects": {name: {k: v for k, v in p.items() if k != "repos"} for name, p in PROJECTS.items()}, "mentors": MENTOR_URL}
+    return shell(title, desc, nav, out_name, head, main, web_assets("js"), taipei_now(), refresh_link(dispatch), feed, conf), groups
 
-  // keep the left list in step with the right: highlight the person on screen,
-  // flash the group header that a click on the left jumps to
-  // the head cells (not the thead) are sticky, and so are the group header rows
-  var root=document.documentElement, thead=document.querySelector('.prs thead th');
-  function setHead(){{root.style.setProperty('--thead-h',thead.getBoundingClientRect().height+'px');}}
-  setHead(); window.addEventListener('resize',setHead);
-  var curLogin='';
-  function mark(l){{
-    if(l===curLogin) return; curLogin=l;
-    sum.querySelectorAll('tr').forEach(function(r){{
-      var on=r.dataset.login===l; r.classList.toggle('cur',on);
-      if(on){{var box=r.closest('.people'), rt=r.getBoundingClientRect(), bt=box.getBoundingClientRect();
-        if(rt.top<bt.top+30||rt.bottom>bt.bottom) box.scrollTop+=rt.top-bt.top-box.clientHeight/3;}}
-    }});
-  }}
-  function spy(){{
-    var y=thead.getBoundingClientRect().bottom+4, l='';
-    document.querySelectorAll('tr.grp').forEach(function(g){{
-      if(g.style.display!=='none' && g.getBoundingClientRect().top<=y) l=g.dataset.login;
-    }});
-    mark(l);
-  }}
-  window.addEventListener('scroll',spy,{{passive:true}});
-  // A group header that was scrolled past stays stuck at the top, so the browser treats it
-  // as already visible and scrollIntoView does nothing. Work out where the header would sit
-  // from its first PR row, which is never sticky.
-  function jump(g){{
-    var r=g.nextElementSibling;
-    while(r&&(r.style.display==='none')) r=r.nextElementSibling;
-    if(!r||r.classList.contains('grp')){{g.scrollIntoView({{block:'start'}}); return;}}
-    var y=r.getBoundingClientRect().top+window.scrollY-g.offsetHeight-thead.getBoundingClientRect().height;
-    window.scrollTo(0,Math.max(0,y));
-  }}
-  sum.addEventListener('click',function(ev){{
-    var a=ev.target.closest('a'); if(!a) return;
-    var g=document.getElementById(a.getAttribute('href').slice(1)); if(!g) return;
-    ev.preventDefault(); history.replaceState(null,'',a.getAttribute('href'));
-    jump(g);
-    g.classList.remove('hit'); void g.offsetWidth; g.classList.add('hit');
-    mark(g.dataset.login);
-  }});
-  spy();
 
-  var tb=document.getElementById('theme'), modes=['auto','light','dark'], icons={{auto:'◐',light:'☀',dark:'☾'}};
-  function cur(){{return document.documentElement.getAttribute('data-theme')||'auto';}}
-  function show(){{tb.textContent=icons[cur()]+' '+cur();}}
-  tb.addEventListener('click',function(){{
-    var n=modes[(modes.indexOf(cur())+1)%3];
-    if(n==='auto'){{document.documentElement.removeAttribute('data-theme');}} else {{document.documentElement.setAttribute('data-theme',n);}}
-    try{{n==='auto'?localStorage.removeItem('cprs.theme'):localStorage.setItem('cprs.theme',n);}}catch(e){{}}
-    show();
-  }});
-  show();
+def render_me(nav, out_name, people, kudos=None):
+    """The personal page: picks one member, then puts together what the other pages' JSON says about them."""
+    main = '''<main id="main" tabindex="-1"><form id="pick"><label for="who">GitHub 帳號</label><input id="who" list="people" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 m1a2st"><datalist id="people">%s</datalist><button type="submit">看</button></form>
+<div id="me"></div></main>''' % "".join(f'<option value="{esc(p)}">' for p in people)
+    desc = "選自己的 GitHub 帳號，就看到哪些 PR 輪到你、哪些在等別人、誰在等你 review。會記住你選的帳號，網址可以直接傳給 mentor。"
+    conf = {"people": people, "kudos": kudos or {}, "sleepDays": SLEEP_DAYS}
+    return shell("我的 PR", desc, nav, out_name, "</div>", main, web_assets("js", "me"), taipei_now(), conf=conf, css=web_assets("css", "me"), page="me")
 
-}})();
-</script></body></html>'''
+
+def feed_json(groups, title, since):
+    """The page as data: one object per PR (per person and PR on the review pages), without the empty fields."""
+    skip = ("cls",)
+    items = [{k: v for k, v in d.items() if k not in skip and v not in ("", None, False, [])} for prs in groups.values() for d in prs]
+    return {"page": title, "generated": taipei_now().isoformat(timespec="seconds"), "since": since or "", "items": items}
+
+
+WIP = re.compile(r"^\W*(wip|dnm|do not merge|draft)\b", re.I)
+
+
+def row_html(d, role, mode):
+    e = esc
+    revmode = role == "reviewer"
+    flags, ftext = [], []
+    if d["turn"] in TURN:
+        last = f'最後是 {d["last"]["who"]} {d["last"]["what"]}，{days_ago(d["last"]["at"])} 天前' if d["last"] else ""
+        flags.append(f'<span class="fl turn t-{d["turn"]}{" stale" if d["stale"] else ""}" title="{e(last)}">{TURN[d["turn"]]} {str(d["wait"]) + "d" if d["wait"] else "今天"}</span>')
+        ftext.append(TURN[d["turn"]])
+        if d["stale"]:
+            ftext.append("idle")
+    if d["ci"]:
+        icon, cls, tip = {"failed": ("✗", "ci-bad", "最新的 commit 有測試沒過"), "pending": ("…", "ci-wait", "最新的 commit 還在跑測試"),
+                          "passed": ("✓", "ci-ok", "最新的 commit 測試都過了")}[d["ci"]]
+        flags.append(f'<span class="fl {cls}" title="{tip}">{icon} CI</span>')
+        ftext.append("ci " + d["ci"])
+    if d["conflict"]:
+        flags.append('<span class="fl conflict" title="跟目標 branch 有 conflict，作者要 rebase">⚠ conflict</span>')
+        ftext.append("conflict")
+    days = took(d)
+    if revmode:
+        mv = d["verdict"]
+        if mv:
+            vtext, vcls, vword = VERDICT.get(mv, (mv.lower(), "mv-c", mv.lower()))
+            flags.insert(0, f'<button type="button" class="fl mv {vcls}">{e(vtext)}</button>')
+            ftext.append(vword)
+        if d["pending"]:
+            flags.append('<button type="button" class="fl todo" title="PR 還開著，而且這個人還沒 approve，按一下只看這種">● pending</button>')
+            ftext.append("pending")
+        tail = f'<td class="n">{d["my_reviews"]}</td>' + date_cell(d["reviewed"]) + date_cell(d["updated"])
+    else:
+        size = (f'<td class="n size"><span class="add">+{d["additions"]}</span> <span class="del">−{d["deletions"]}</span></td>'
+                if d["additions"] is not None else '<td class="n"></td>')
+        tail = size + (date_cell(d["created"]) + date_cell(d["updated"]) if mode == "open" else
+                       f'<td class="n">{days}d</td>' + date_cell(d["merged"] or d["updated"]))
+    sub = []
+    if role == "author":     # the group header already says who; needed once the list is not grouped
+        sub.append(f'<span class="by own">{user_link(d["author"])}</span>')
+    else:
+        sub.append(f'<span class="by">by {user_link(d["author"])}</span>')
+        ftext.append(d["author"])
+    if d["first"]:
+        sub.append('<span class="seed" title="作者還沒有 commit 進過這個 repo">🌱 第一次</span>')
+        ftext.append("第一次")
+    if d["reviewers"]:
+        more = f' 等 {len(d["reviewers"])} 人' if len(d["reviewers"]) > 3 else ""
+        sub.append(f'<span class="seen" title="交過 review：{e("、".join(d["reviewers"]))}">👀 {e("、".join(d["reviewers"][:3]))}{more}</span>')
+    if d["comments"] and not revmode:
+        sub.append(f'<span class="cm" title="留言數">💬 {d["comments"]}</span>')
+    labels = [l for l in d["labels"] if not l.lower().startswith(NOISE_LABELS)]
+    sub += [f'<span class="lbl">{e(l)}</span>' for l in labels[:SMALL_LABELS]]
+    if len(labels) > SMALL_LABELS:
+        sub.append(f'<span class="lbl" title="{e("、".join(labels[SMALL_LABELS:]))}">+{len(labels) - SMALL_LABELS}</span>')
+    noise = "" if role != "requested" else "bot" if d["bot"] else "old" if days_ago(d["updated"]) >= SLEEP_DAYS else ""
+    data = {"login": d["login"], "repo": d["repo"], "proj": d["project"], "status": d["status"], "turn": d["turn"],
+            "since": d["since"], "stale": int(d["stale"]), "conflict": int(d["conflict"]), "days": days,
+            "created": d["created"], "at": d.get("reviewed") or d["merged"] or d["updated"],
+            "size": (d["additions"] or 0) + (d["deletions"] or 0), "first": int(d["first"]), "member": int(d["member"]), "noise": noise,
+            "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)),
+            "text": " ".join(ftext + d["labels"][SMALL_LABELS:])}   # 搜尋用，畫面上看不到或寫法不同的字
+    attrs = " ".join(f'data-{k}="{e(v)}"' for k, v in data.items() if v not in ("", 0) or k == "days")
+    repo = d["repo"].split("/")[-1]
+    return (f'<tr class="pr" {attrs}><td class="repo" title="{e(d["repo"])}">{e(repo)}</td>'
+            f'<td class="num"><a href="{e(d["url"])}" target="_blank" rel="noopener" tabindex="-1">#{d["number"]}</a></td>'
+            f'<td class="title"><span class="mrepo">{e(repo)} #{d["number"]}</span><a class="t" href="{e(d["url"])}" target="_blank" rel="noopener">{title_html(d["title"])}</a><div>{"".join(sub)}</div></td>'
+            f'<td><button type="button" class="st {d["cls"]}">{e(d["status"])}</button>{"".join(flags)}</td>{tail}</tr>')
 
 
 def kudos_html(path):
@@ -791,7 +840,6 @@ def kudos_html(path):
 #kudo .kh b{color:var(--link);font-size:16px;font-weight:700} #kudo button{font:inherit;font-size:13px;background:none;border:0;color:var(--muted);cursor:pointer;padding:2px 6px}
 #kudo button:hover{color:var(--fg)} #kudo p{margin:6px 0 4px} #kudo .who{font-weight:600} #kudo .kref{color:var(--muted);font-size:13px;white-space:nowrap}
 #kudo #kudo-next{padding:2px 0;color:var(--link)}
-@media (max-width:1000px){.side{display:flex;flex-direction:column} #kudo{order:-1;margin:0 0 14px}}
 </style>
 <script>
 (function(){
@@ -836,6 +884,9 @@ def main():
                     help="repeatable; links between generated pages, e.g. --nav open=index.html --nav 'merged 30d=merged.html'")
     ap.add_argument("--max-age", type=int, default=0, metavar="MIN",
                     help="reuse cached results younger than MIN minutes (0 = always fetch)")
+    ap.add_argument("--json", metavar="FILE", help="also write what the page shows as JSON")
+    ap.add_argument("--me", action="store_true",
+                    help="write the personal page instead; it reads the JSON of the other pages, so nothing is fetched")
     ap.add_argument("--kudos", metavar="FILE",
                     help="kudos.json; show one random line from it in a card under the people table")
     args = ap.parse_args()
@@ -844,10 +895,21 @@ def main():
     if not people:
         sys.exit("no people found")
 
+    nav = [tuple(n.split("=", 1)) for n in (args.nav or []) if "=" in n]
+    if args.me:
+        kudos = {}
+        if args.kudos:
+            with open(args.kudos, encoding="utf-8") as f:
+                kudos = json.load(f)
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(render_me(nav, args.out, sorted(people, key=str.lower), kudos))
+        print(f"personal page for {len(people)} people -> {args.out}")
+        return
+
     # One cache file per query shape, so kafka-only and all-repos runs don't evict each other.
     key = {"people": sorted(p.lower() for p in people), "repos": sorted(repos),
            "state": args.state, "since": args.since, "all_repos": args.all_repos, "role": args.role,
-           "v": 2}   # v2: open PRs carry timelineItems; bump when the query shape changes
+           "v": 3}   # v3: size and author association; bump when the query shape changes
     cache_path = os.path.join(args.cache_dir, hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest() + ".json")
     result = None
     if args.max_age > 0 and not args.no_cache:
@@ -869,12 +931,15 @@ def main():
                 json.dump({"fetched_at": time.time(), "key": key, "result": result}, f)
             os.replace(tmp, cache_path)
 
-    with open(args.out, "w") as f:
-        nav = [tuple(n.split("=", 1)) for n in (args.nav or []) if "=" in n]
-        page = render(result, repos, args.state, args.since, dispatch_target(args.dispatch), nav, args.out, args.role)
+    page, groups = render(result, repos, args.state, args.since, dispatch_target(args.dispatch), nav, args.out, args.role,
+                          people, os.path.basename(args.json or ""))
+    if args.json:
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(feed_json(groups, page_text(args.role, args.state, args.since)[0], args.since), f, ensure_ascii=False, separators=(",", ":"))
+    with open(args.out, "w", encoding="utf-8") as f:
         if args.kudos:
             card, assets = kudos_html(args.kudos)
-            page = page.replace("</aside>\n<main>", card + "</aside>\n<main>", 1)
+            page = page.replace("</aside>", card + "</aside>", 1)
             page = page.replace("</body></html>", assets + "</body></html>")
         f.write(page)
     total = sum(len(v) for v in result.values())
