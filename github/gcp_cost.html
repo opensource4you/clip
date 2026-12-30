@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Community GCP cost</title>
+<meta name="cost-data" content="gcp_costs.json">
+<script>try{var t=localStorage.getItem('cprs.theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+<style>
+/* 顏色和版面跟 community_prs.py 產生的頁面一致；--s1 到 --s6 是各組的顏色 */
+:root{color-scheme:light;--bg:#fafafa;--fg:#222;--muted:#666;--panel:#fff;--head:#f0f0f0;--head-hover:#e6e6e6;--line:#e5e5e5;--line2:#ddd;--link:#0645ad;
+  --info-bg:#e0ecfd;--warn-bg:#fff0cc;--warn-fg:#7a5200;--red:#b00;--input-bg:#fff;--input-bd:#ccc;
+  --s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s6:#008a17;--none:#a3a8ae;--tax:#6b7178}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#111418;--fg:#e4e6ea;--muted:#9aa0a8;--panel:#1a1e24;--head:#232931;--head-hover:#2c333d;--line:#2a3039;--line2:#3a414b;--link:#7ab3ff;
+  --info-bg:#1d3150;--warn-bg:#3d3112;--warn-fg:#f0c86a;--red:#ff7b72;--input-bg:#1a1e24;--input-bd:#3a414b;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--none:#7c838c;--tax:#a9b0b8}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#111418;--fg:#e4e6ea;--muted:#9aa0a8;--panel:#1a1e24;--head:#232931;--head-hover:#2c333d;--line:#2a3039;--line2:#3a414b;--link:#7ab3ff;
+  --info-bg:#1d3150;--warn-bg:#3d3112;--warn-fg:#f0c86a;--red:#ff7b72;--input-bg:#1a1e24;--input-bd:#3a414b;
+  --s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s6:#0aac23;--none:#7c838c;--tax:#a9b0b8}
+*{box-sizing:border-box;min-width:0}
+body{font:14px/1.45 -apple-system,Segoe UI,Helvetica,Arial,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;margin:24px auto;padding:0 24px;max-width:1100px;color:var(--fg);background:var(--bg)}
+a{color:var(--link)} h1{font-size:20px;margin:0 0 4px} h2{font-size:17px;margin:0 0 10px} h3{font-size:15px;margin:0 0 10px} header{margin:0 0 18px} .pick{display:flex;align-items:center;gap:14px;margin:26px 0 10px} .pick h2{margin:0;font-size:20px} .meta{color:var(--muted)}
+nav.pages{margin:0 0 10px} nav.pages a,nav.pages b{padding:2px 8px;white-space:nowrap} nav.pages b{background:var(--head-hover);border-radius:4px}
+#theme{float:right;font:inherit;font-size:12px;padding:2px 8px;cursor:pointer;background:var(--input-bg);color:var(--muted);border:1px solid var(--input-bd);border-radius:4px}
+#month{padding:6px 8px;font:inherit;background:var(--input-bg);color:var(--fg);border:1px solid var(--input-bd);border-radius:4px}
+#fake,#err{background:var(--warn-bg);color:var(--warn-fg);padding:8px 12px;border-radius:6px;margin:0 0 16px;font-weight:600} [hidden]{display:none!important}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;margin:0 0 16px}
+table{border-collapse:collapse;width:100%;background:var(--panel);font-variant-numeric:tabular-nums} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)} th{background:var(--head);font-weight:600;white-space:nowrap}
+.n{text-align:right;white-space:nowrap} tr.sum td{font-weight:600;border-bottom:0} td.item{padding-left:30px;color:var(--muted)} tr.team td{font-weight:600}
+.sw{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:8px;vertical-align:-1px}
+.big{font-size:34px;font-weight:600;line-height:1.15} .figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px} .figs .big{font-size:26px} .figs .big#total{font-size:34px}
+.meter{height:10px;border-radius:5px;background:var(--head-hover);overflow:hidden;margin:10px 0 4px} .meter i{display:block;height:100%;background:var(--link)} .over .meter i{background:var(--red)}
+#chart{display:block;width:100%;height:300px} #chart text{fill:var(--muted);font-size:12px} #chart .hit{fill:transparent} #chart .hit:hover,#chart .hit:focus{fill:var(--info-bg);outline:0}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px}
+.plot{position:relative} #tip{position:absolute;top:0;pointer-events:none;background:var(--panel);border:1px solid var(--line2);border-radius:6px;padding:8px 10px;box-shadow:0 4px 14px #0003;min-width:170px}
+#tip div{display:flex;justify-content:space-between;gap:16px} summary{cursor:pointer;color:var(--link)} .scroll{overflow-x:auto;margin-top:10px}
+#months button{font:inherit;color:var(--link);background:none;border:0;padding:4px 0;cursor:pointer;text-decoration:underline} #months tr.cur td{background:var(--info-bg);font-weight:600}
+#teams{margin:14px 0 10px} #teams button{font:inherit;color:inherit;text-align:left;background:none;border:0;border-radius:6px;width:100%;cursor:pointer;display:grid;grid-template-columns:minmax(90px,150px) minmax(0,1fr) 110px 48px;gap:12px;align-items:center;padding:7px 6px;font-size:15px} #teams button:hover{background:var(--head)} #teams button[aria-pressed="true"]{background:var(--info-bg)}
+.stamp{display:inline-block;font-size:13px;font-weight:400;background:var(--head-hover);border-radius:4px;padding:2px 8px;margin-left:10px;vertical-align:2px} #only{margin:0 0 12px} #only button{font:inherit;color:var(--link);background:none;border:0;padding:0 4px;cursor:pointer;text-decoration:underline}
+#teams i{display:block;height:18px;border-radius:0 4px 4px 0;min-width:2px} #teams b,#teams small{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap} #teams small{font-size:14px;color:var(--muted)}
+.notes{color:var(--muted);margin:14px 0 0;padding-left:18px} .notes li{margin:4px 0}
+@media (max-width:700px){#teams button{grid-template-columns:84px minmax(0,1fr) 92px 38px;gap:8px;font-size:14px} body{margin:12px auto;padding:0 10px} .panel{padding:12px} .figs{grid-template-columns:1fr 1fr} .figs>:first-child{grid-column:span 2} .figs .big{font-size:21px} #chart{height:240px}}
+</style></head><body>
+<div id="fake" hidden>示範頁：這一頁的組別和數字全部是假的，只用來看版面。</div>
+<div id="err" hidden>現在讀不到費用資料，請晚點再試。</div>
+<div id="page" hidden>
+<header>
+  <button id="theme" title="theme: auto / light / dark"></button>
+  <h1>Community GCP cost<span class="stamp">資料截至 <span id="through"></span></span></h1>
+  <nav class="pages"><a href="https://opensource4you.github.io/clip/">open</a> · <a href="https://opensource4you.github.io/clip/requests.html">review requests</a> · <a href="https://opensource4you.github.io/clip/merged.html">merged 30d</a> · <a href="https://opensource4you.github.io/clip/reviews.html">reviews 30d</a> · <b>GCP cost</b></nav>
+  <div class="meta"><span id="how">每天更新一次</span> · <span id="unit"></span></div>
+</header>
+<main>
+  <section class="panel"><h2>各組到目前為止花了多少</h2>
+    <div class="meta" id="all-l"></div><div class="big" id="all"></div><div id="teams"></div>
+    <div class="meta">按一組，下面的單月明細就只看那一組。</div></section>
+  <section class="panel"><h2>每個月的花費</h2><div class="scroll"><table id="months"></table></div></section>
+  <div class="pick"><h2>單月明細</h2><select id="month" aria-label="看哪個月"></select></div>
+  <div id="only" hidden>單月明細現在只看 <b id="only-t"></b><span id="only-n"></span><button id="only-x">看全部</button></div>
+  <section class="panel figs">
+    <div><div class="meta" id="total-l"></div><div class="big" id="total"></div><div class="meta" id="promo"></div></div>
+    <div id="cap"><div class="meta">每月警示額度</div><div class="big" id="cap-p"></div><div class="meter"><i id="cap-i"></i></div><div class="meta" id="cap-t"></div></div>
+    <div><div class="meta" id="prev-l"></div><div class="big" id="prev"></div><div class="meta" id="prev-t"></div></div>
+  </section>
+  <section class="panel"><h3>每天花多少</h3><div class="legend" id="legend"></div>
+    <div class="plot"><svg id="chart" role="group" aria-label="每天各組費用"></svg><div id="tip" hidden></div></div>
+    <details><summary>用表格看每天的數字</summary><div class="scroll"><table id="days"></table></div></details>
+  </section>
+  <section class="panel"><h3>花在哪裡</h3><table><thead><tr><th>項目</th><th class="n">費用</th><th class="n">佔比</th></tr></thead><tbody id="items"></tbody></table></section>
+  <ul class="notes">
+    <li>「未標示」是沒有 team 標籤、看不出屬於哪一組的花費，多半是管理 runner 的主機、磁碟和網路。</li>
+    <li>2026 年 12/10 到 12/16 和 12/26 的機器還沒貼標籤，是照當時的實驗紀錄補上組別的。</li>
+    <li>「其他」是那一組沒有貼 pr 標籤，也不是 clip 跑測試的花費。</li>
+    <li>最近兩天的帳單還沒到齊，數字會再增加。</li>
+    <li>日期以美國太平洋時間換日，跟 Google 的帳單報表一致。</li>
+  </ul>
+</main>
+</div>
+<script>
+(function(){
+  var CAP={TWD:100000};              // 每月警示額度，跟 GCP 預算設定的一樣；只有這個幣別才顯示
+  var FIRST=['kafka'];               // 固定排前面的組，顏色不會因為別組出現而改變
+  var MAX=6, NONE='', TAX='(tax)', REST='(rest)';
+  var LINKS={};                      // pr 和 clip 測試的連結，gcp_cost_import.py 算好的
+  var $=function(i){return document.getElementById(i);};
+  function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+  function teamName(t){return t===NONE?'未標示':t===TAX?'稅金和調整':t===REST?'其他組':t;}
+  function itemName(i){
+    if(i==='other') return '其他';
+    if(LINKS[i]) return LINKS[i].text;
+    return i.indexOf('service:')===0?i.slice(8):i;
+  }
+  function itemHtml(i){
+    var l=LINKS[i], t=esc(itemName(i));
+    return l&&/^https:\/\//.test(l.link)?'<a href="'+esc(l.link)+'">'+t+'</a>':t;
+  }
+  function add(o,k,v){o[k]=(o[k]||0)+v;}
+  function sum(o){return Object.keys(o).reduce(function(a,k){return a+o[k];},0);}
+
+  function start(D){
+    LINKS=D.links||{};
+    D.rows.forEach(function(r){r.cost=+r.cost;r.promo=+r.promo;});
+    var cur=D.currency, sign={TWD:'NT$',USD:'US$'}[cur]||cur+' ', dec=cur==='TWD'?0:2;
+    function money(v){var t=Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:dec,maximumFractionDigits:dec});return (v<0&&/[1-9]/.test(t)?'-':'')+sign+t;}
+    function pct(v,all){if(!all) return '';var p=v/all*100;return p>0&&p<1?'<1%':Math.round(p)+'%';}
+
+    // 組別的順序和顏色看全部的資料決定，換月份時不變
+    var seen=[];
+    D.rows.slice().sort(function(a,b){return a.day<b.day?-1:a.day>b.day?1:a.team<b.team?-1:1;})
+      .forEach(function(r){if(r.team!==NONE&&r.team!==TAX&&seen.indexOf(r.team)<0) seen.push(r.team);});
+    var order=FIRST.filter(function(t){return seen.indexOf(t)>=0;}).concat(seen.filter(function(t){return FIRST.indexOf(t)<0;}));
+    var shown=order.length>MAX?order.slice(0,MAX-1):order;
+    function key(t){return t===NONE||t===TAX||shown.indexOf(t)>=0?t:REST;}
+    var keys=shown.concat(order.length>MAX?[REST]:[],[NONE,TAX]);
+    function color(k){return k===NONE?'var(--none)':k===TAX?'var(--tax)':'var(--s'+(k===REST?MAX:shown.indexOf(k)+1)+')';}
+    function sw(k){return '<span class="sw" style="background:'+color(k)+'"></span>';}
+
+    var months={}; D.rows.forEach(function(r){months[r.day.slice(0,7)]=1;}); months=Object.keys(months).sort().reverse();
+    $('month').innerHTML=months.map(function(m){return '<option value="'+esc(m)+'">'+esc(m.replace('-',' 年 ').replace(/ 0/,' '))+' 月</option>';}).join('');
+    $('through').textContent=D.through; $('unit').textContent=({USD:'美元',TWD:'台幣'}[cur]||cur)+(D.rows.some(function(r){return r.team===TAX;})?'，含稅':'，未稅'); $('fake').hidden=!D.fake; if(D.note){$('fake').textContent=D.note;$('how').textContent='手動更新';$('fake').hidden=false;}
+
+    // 每個月一列、每組一欄；按月份就切到那個月
+    var byMonth={}, all={}; D.rows.forEach(function(r){var m=r.day.slice(0,7),k=key(r.team);add(byMonth[m]=byMonth[m]||{},k,r.cost);add(all,k,r.cost);});
+    (function(){
+      var tot=sum(all), top=Math.max.apply(null,keys.map(function(k){return all[k]||0;})), first=D.rows.reduce(function(a,r){return r.day<a?r.day:a;},D.through);
+      $('all-l').textContent='全部合計（'+first.replace(/-/g,'/')+' 到 '+D.through.replace(/-/g,'/')+'）'; $('all').textContent=money(tot);
+      $('teams').innerHTML=keys.filter(function(k){return k in all;}).sort(function(a,b){return (a===NONE||a===TAX)-(b===NONE||b===TAX)||all[b]-all[a];}).map(function(k){
+        return '<button data-k="'+esc(k)+'" aria-pressed="false"><span>'+esc(teamName(k))+'</span><span><i style="background:'+color(k)+';width:'+Math.max(0,all[k]/top*100)+'%"></i></span><b>'+money(all[k])+'</b><small>'+pct(all[k],tot)+'</small></button>';}).join('');
+    })();
+    function monthTable(cur){
+      var ks=keys.filter(function(k){return k in all;});
+      $('months').innerHTML='<thead><tr><th>月份</th>'+ks.map(function(k){return '<th class="n">'+sw(k)+esc(teamName(k))+'</th>';}).join('')+'<th class="n">合計</th></tr></thead><tbody>'
+        +months.map(function(m){var o=byMonth[m];return '<tr'+(m===cur?' class="cur"':'')+'><td><button data-m="'+esc(m)+'">'+esc(m.replace('-','/'))+'</button></td>'
+          +ks.map(function(k){return '<td class="n">'+(k in o?money(o[k]):'')+'</td>';}).join('')+'<td class="n">'+money(sum(o))+'</td></tr>';}).join('')
+        +'</tbody>';
+    }
+    $('months').addEventListener('click',function(ev){var m=ev.target.dataset.m;if(m){$('month').value=m;pick();$('month').scrollIntoView({block:'start'});}});
+
+    var view, only=null;   // only：單月明細只看哪一組，null 是全部
+    function choose(k){
+      only=k; $('only').hidden=k===null; $('only-t').textContent=k===null?'':teamName(k);
+      Array.prototype.forEach.call($('teams').children,function(b){b.setAttribute('aria-pressed',String(b.dataset.k===k));});
+      pick();
+    }
+    $('teams').addEventListener('click',function(ev){var b=ev.target.closest('button');if(b) choose(b.dataset.k===only?null:b.dataset.k);});
+    $('only-x').addEventListener('click',function(){choose(null);});
+    function span(m,upto){var who=only===null?'':teamName(only)+' ';var n=new Date(+m.slice(0,4),+m.slice(5),0).getDate(),k=+m.slice(5);return who+k+' 月花費（'+k+'/1 到 '+k+'/'+(upto?Math.min(upto,n):n)+'）';}
+    function totals(m,upto){var c=0,p=0;D.rows.forEach(function(r){if((only===null||key(r.team)===only)&&r.day.slice(0,7)===m&&(!upto||+r.day.slice(8)<=upto)){c+=r.cost;p+=r.promo;}});return {cost:c,promo:p};}
+    function pick(){
+      var m=$('month').value, teams={}, items={}, days={};
+      D.rows.forEach(function(r){
+        if(r.day.slice(0,7)!==m) return;
+        var k=key(r.team), d=+r.day.slice(8);
+        if(only!==null&&k!==only) return;
+        add(teams,k,r.cost); add(items[r.team]=items[r.team]||{},r.item,r.cost); add(days[d]=days[d]||{},k,r.cost);
+      });
+      var all=totals(m), open=D.through.slice(0,7)===m, last=+D.through.slice(8), used=keys.filter(function(k){return k in teams;});
+      view={m:m,days:days,used:used,n:new Date(+m.slice(0,4),+m.slice(5),0).getDate()};
+
+      $('total-l').textContent=span(m,open?last:0); $('total').textContent=money(all.cost);
+      $('promo').textContent=/[1-9]/.test(money(all.promo).replace(sign,''))?'其中 '+money(-all.promo)+' 由抵用金支付':'';
+      var cap=CAP[cur]; if(only!==null) cap=0; $('cap').hidden=!cap;   // 額度是整個專案的，只看一組時不比
+      if(cap){$('cap-p').textContent=pct(all.cost,cap)||'0%'; $('cap-i').style.width=Math.max(0,Math.min(100,all.cost/cap*100))+'%';
+        $('cap').className=all.cost>cap?'over':''; $('cap-t').textContent=all.cost>cap?'超過 '+money(cap)+' 了':money(cap)+' 還剩 '+money(cap-all.cost);}
+      var pm=months[months.indexOf(m)+1], before=pm&&totals(pm,open?last:0);
+      $('prev-l').textContent=pm?span(pm,open?last:0):'上個月'; $('prev').textContent=pm?money(before.cost):'沒有資料';
+      var diff=pm?all.cost-before.cost:0;
+      $('prev-t').textContent=pm?(diff>=0?'這個月多 ':'這個月少 ')+money(Math.abs(diff)):'';
+
+      $('legend').innerHTML=used.map(function(k){return '<span>'+sw(k)+esc(teamName(k))+'</span>';}).join('');
+      $('items').innerHTML=order.concat([NONE,TAX]).filter(function(t){return items[t];}).map(function(t){
+        var its=items[t], ks=Object.keys(its).sort(function(a,b){return its[b]-its[a];}), one=t===TAX||(ks.length===1&&ks[0]==='other');
+        return '<tr class="team"><td>'+sw(key(t))+esc(teamName(t))+'</td><td class="n">'+money(sum(its))+'</td><td class="n">'+pct(sum(its),all.cost)+'</td></tr>'
+          +(one?'':ks.map(function(i){return '<tr><td class="item">'+itemHtml(i)+'</td><td class="n">'+money(its[i])+'</td><td class="n">'+pct(its[i],all.cost)+'</td></tr>';}).join(''));}).join('');
+      $('only-n').textContent=used.length?'':'（這個月沒有花費）';
+      $('days').innerHTML='<thead><tr><th>日期</th>'+used.map(function(k){return '<th class="n">'+esc(teamName(k))+'</th>';}).join('')+'<th class="n">合計</th></tr></thead><tbody>'
+        +Object.keys(days).map(Number).sort(function(a,b){return b-a;}).map(function(d){
+          return '<tr><td>'+(+m.slice(5))+'/'+d+'</td>'+used.map(function(k){return '<td class="n">'+(k in days[d]?money(days[d][k]):'')+'</td>';}).join('')+'<td class="n">'+money(sum(days[d]))+'</td></tr>';}).join('')+'</tbody>';
+     
+      monthTable(m);
+      draw();
+    }
+
+    var svg=$('chart'), tip=$('tip');
+    function draw(){
+      if(!view) return;
+      var W=svg.clientWidth, H=svg.clientHeight, L=58, B=24, T=10, ph=H-B-T, band=(W-L)/view.n, bw=Math.min(24,Math.max(3,band-4)), s='';
+      var top=Math.max.apply(null,[1].concat(Object.keys(view.days).map(function(d){var o=view.days[d];return Object.keys(o).reduce(function(a,k){return a+Math.max(0,o[k]);},0);})));
+      var raw=top/4, p=Math.pow(10,Math.floor(Math.log10(raw))), step=[1,2,2.5,5,10].map(function(x){return x*p;}).filter(function(x){return x>=raw;})[0], max=step*Math.ceil(top/step);
+      for(var v=0;v<=max+step/2;v+=step){var y=T+ph-v/max*ph; s+='<line x1="'+L+'" x2="'+W+'" y1="'+y+'" y2="'+y+'" stroke="var(--line)"/><text x="'+(L-8)+'" y="'+(y+4)+'" text-anchor="end">'+v.toLocaleString('en-US')+'</text>';}
+      var every=band>=26?1:band>=13?2:5;
+      for(var d=1;d<=view.n;d++){
+        var x=L+(d-1)*band, o=view.days[d], cx=x+(band-bw)/2, base=T+ph;
+        if(o){
+          s+='<rect class="hit" data-d="'+d+'" tabindex="0" role="img" aria-label="'+(+view.m.slice(5))+'/'+d+' 合計 '+money(sum(o))+'" x="'+x+'" y="'+T+'" width="'+band+'" height="'+ph+'"/>';
+          var ks=view.used.filter(function(k){return o[k]>0;});
+          ks.forEach(function(k,i){
+            var h=o[k]/max*ph, end=i===ks.length-1, g=end?0:Math.min(2,h/2), y0=base-h, r=end?Math.min(4,h,bw/2):0;
+            s+='<path pointer-events="none" style="fill:'+color(k)+'" d="M'+cx+' '+base+'V'+(y0+g+r)+(r?'q0 '+-r+' '+r+' '+-r:'')+'H'+(cx+bw-r)+(r?'q'+r+' 0 '+r+' '+r:'')+'V'+base+'Z"/>';
+            base-=h;
+          });
+        }
+        if(d===1||d%every===0) s+='<text x="'+(x+band/2)+'" y="'+(H-6)+'" text-anchor="middle">'+d+'</text>';
+      }
+      svg.innerHTML=s; tip.hidden=true;
+    }
+    function over(ev){
+      var d=ev.target.dataset&&ev.target.dataset.d; if(!d){tip.hidden=true;return;}
+      var o=view.days[d];
+      tip.innerHTML='<div><b>'+(+view.m.slice(5))+'/'+d+'</b><b>'+money(sum(o))+'</b></div>'+view.used.slice().reverse().filter(function(k){return k in o;}).map(function(k){
+        return '<div><span>'+sw(k)+esc(teamName(k))+'</span><span>'+money(o[k])+'</span></div>';}).join('');
+      tip.hidden=false;
+      var b=ev.target.getBoundingClientRect(), w=svg.getBoundingClientRect(), x=b.right-w.left+8;
+      if(x+tip.offsetWidth>w.width) x=b.left-w.left-tip.offsetWidth-8;
+      tip.style.left=Math.max(0,x)+'px';
+    }
+    svg.addEventListener('pointerover',over); svg.addEventListener('focusin',over); svg.addEventListener('click',over);
+    svg.addEventListener('pointerleave',function(){tip.hidden=true;}); svg.addEventListener('focusout',function(){tip.hidden=true;});
+    $('month').addEventListener('change',pick);
+    $('page').hidden=false; pick(); new ResizeObserver(draw).observe(svg);
+  }
+
+  var tb=$('theme'), modes=['auto','light','dark'], icons={auto:'◐',light:'☀',dark:'☾'};
+  function theme(){return document.documentElement.getAttribute('data-theme')||'auto';}
+  function show(){tb.textContent=icons[theme()]+' '+theme();}
+  tb.addEventListener('click',function(){
+    var n=modes[(modes.indexOf(theme())+1)%3];
+    if(n==='auto'){document.documentElement.removeAttribute('data-theme');} else {document.documentElement.setAttribute('data-theme',n);}
+    try{n==='auto'?localStorage.removeItem('cprs.theme'):localStorage.setItem('cprs.theme',n);}catch(e){}
+    show();
+  });
+  show();
+
+  fetch(document.querySelector('meta[name="cost-data"]').content,{cache:'no-cache'})
+    .then(function(r){if(!r.ok) throw new Error(r.status);return r.json();}).then(start)
+    .catch(function(e){console.error(e);$('err').hidden=false;});
+})();
+</script></body></html>

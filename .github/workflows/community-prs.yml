@@ -6,6 +6,7 @@
 #   https://opensource4you.github.io/clip/requests.html 等成員 review 的 open PR（GitHub 的 review-requested）
 #   https://opensource4you.github.io/clip/merged.html  最近 30 天 merged
 #   https://opensource4you.github.io/clip/reviews.html 最近 30 天 review 過別人的 PR
+#   https://opensource4you.github.io/clip/cost.html    GCP 每月費用，把帳單報表的 CSV 放進 github/gcp_costs/ 就會更新（見 gcp_cost_import.py）
 # 每一頁的右下角都會隨機顯示 github/kudos.json 裡的一句稱讚（每週更新，見 github/README.md）。
 
 name: community-prs
@@ -20,6 +21,9 @@ on:
       - github/community_prs.py
       - github/people_all.json
       - github/kudos.json
+      - github/gcp_cost.html
+      - github/gcp_cost_import.py
+      - github/gcp_costs/**
       - .github/workflows/community-prs.yml
 
 permissions:
@@ -51,7 +55,11 @@ jobs:
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
           NAV=(--nav "open=index.html" --nav "review requests=requests.html" \
-               --nav "merged 30d=merged.html" --nav "reviews 30d=reviews.html")
+               --nav "merged 30d=merged.html" --nav "reviews 30d=reviews.html" \
+               --nav "GCP cost=cost.html")
+          cp gcp_cost.html site/cost.html
+          # CSV 有問題時只有費用頁讀不到資料，其他頁照常更新
+          python3 gcp_cost_import.py gcp_costs -o site/gcp_costs.json || echo "::error::gcp_costs 的 CSV 讀不進去，費用頁沒有資料"
           python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
             --kudos kudos.json --out site/index.html
           python3 community_prs.py --people-file people_all.json --no-cache "${NAV[@]}" \
