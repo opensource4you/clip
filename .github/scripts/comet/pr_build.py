@@ -5,6 +5,7 @@
   pr_build.py list          每行一組和它的種類 (rust、comet、tpc、checks)，用 tab 分開
   pr_build.py script <組>   印出這組的 bash script，內容是官方 workflow 的 run 步驟，不含快取和上傳
   pr_build.py maven-opts    印出 PR 上用的 Maven 參數
+  pr_build.py mirror        印出改用 Maven Central 鏡像站的 bash script，環境變數寫到 GITHUB_ENV。分支沒有這個設定時不印
 
 看不懂的寫法會直接失敗，不會少跑測試還顯示通過。
 """
@@ -19,6 +20,7 @@ import sys
 import yaml
 
 WORKFLOW = ".github/workflows/pr_build_linux.yml"
+MIRROR = ".github/actions/maven-central-mirror/action.yaml"
 
 
 def load(path):
@@ -110,7 +112,9 @@ def emit_job(job, values):
         elif uses.startswith("actions/checkout@"):
             if "repository" in given:
                 url, path = f"https://github.com/{given['repository']}", given["path"]
-                steps.append((name, f"rm -rf {shlex.quote(path)}; git clone -q --depth 1 {shlex.quote(url)} {shlex.quote(path)}", {}))
+                ref = shlex.quote(str(given.get("ref", "HEAD")))
+                steps.append((name, f"rm -rf {shlex.quote(path)}; git init -q {shlex.quote(path)}; cd {shlex.quote(path)}; "
+                                    f"git fetch -q --depth 1 {shlex.quote(url)} {ref}; git checkout -q FETCH_HEAD", {}))
         elif not uses.startswith(SKIP):
             sys.exit(f"看不懂的步驟，要更新 clip 的 pr_build.py: {uses}")
         if "jdk-version" in given:
@@ -119,6 +123,10 @@ def emit_job(job, values):
 
 
 def main(args):
+    if args == ["mirror"]:
+        if pathlib.Path(MIRROR).exists():
+            print("\n".join(fill(s["run"], {}) for s in load(MIRROR)["runs"]["steps"]))
+        return
     jobs = load(WORKFLOW)["jobs"]
     job, others = jobs["linux-test"], other_jobs(jobs)
     suites = {f"comet-{s['name']}": s for s in job["strategy"]["matrix"]["suite"]}

@@ -135,6 +135,18 @@ fi
 
 # --- 準備 -------------------------------------------------------------------
 
+# Maven Central 會擋一次下載太多的 IP，每次都從頭下載的新機器很容易碰到。照官方 CI 的設定改用 Google 的鏡像站
+mirror_env="$work/mirror.env"; : > "$mirror_env"
+(cd "$comet" && python3 "$here/pr_build.py" mirror > "$work/mirror.sh" && GITHUB_ENV="$mirror_env" RUNNER_TEMP="$work" bash -eo pipefail "$work/mirror.sh") || exit 1
+while IFS= read -r line; do export "${line?}"; done < "$mirror_env"
+mirror_args=${MAVEN_ARGS:-}
+if [ -n "${DEFAULT_ARTIFACT_REPOSITORY:-}" ]; then
+    # 官方的設定不包含 coursier，跑 scalafix 時會用到
+    printf 'mirror.from=https://repo1.maven.org/maven2\nmirror.to=%s\n' "${DEFAULT_ARTIFACT_REPOSITORY%/}" > "$work/coursier-mirror.properties"
+    export COURSIER_MIRRORS="$work/coursier-mirror.properties"
+fi
+[ -n "$mirror_args" ] || echo "::warning::這個分支沒有鏡像站的設定，直接從 Maven Central 下載"
+
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
 # 對不到兩個地方表示它改過了，要回來看這裡。
 # local-ci.sh 的 Iceberg 準備時不編譯，會變成每組各自下載和編譯一次，所以在這裡先編譯好，工作寫在 CLIP_GRADLE。
@@ -150,7 +162,7 @@ fi
 maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
 sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
-  setup_jdk 17; build_native; export MAVEN_ARGS=\"-Dmaven.repo.local=$work/m2\"\\
+  setup_jdk 17; build_native; export MAVEN_ARGS=\"$mirror_args -Dmaven.repo.local=$work/m2\"\\
   install_comet $maven_opts; exit 0\\
 fi\\
 . \"$here/reuse_comet.sh\"" "$prepare_sh"
@@ -190,11 +202,11 @@ run_own_group() {
     chmod +x "$bin"/*
     export NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
     git config --global safe.directory '*'
-    export MAVEN_ARGS="-Dmaven.repo.local=$work/m2"
+    export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/m2"
     if [ "$g" = rust ]; then
         # 這份留著，裡面有 debug 版的編譯結果，下次只編譯有改的。編譯時產生的檔案都在 .gitignore 裡，不要動
         rsync -a --delete --filter=':- .gitignore' "$comet/" "$tree/" || return 1
-        export MAVEN_ARGS="-Dmaven.repo.local=$work/rust/m2"
+        export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/rust/m2"
         export RUSTFLAGS="-Clink-arg=-fuse-ld=bfd"
         # 連結一個測試執行檔要好幾 GB 記憶體，同時連結太多個會被 OOM 砍掉：debug info 只留行號 (每個約 2 GB)，
         # 而且最多同時編譯 4 個，跟官方 4 核的機器一樣
@@ -203,11 +215,11 @@ run_own_group() {
     elif [ "${kind[$g]}" = checks ]; then
         # 只要原始碼。有的檢查看編譯完有沒有檔案被改過，所以先把現在的樣子 commit 起來
         rsync -a --delete --exclude=/.git --exclude=/dev/.clip-local-ci-prepare.sh --filter=':- .gitignore' "$comet/" "$tree/" || return 1
-        git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q -m base || return 1
+        git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q --allow-empty -m base || return 1
         if [ "$parallel" -gt 1 ]; then
             mkdir -p "$bin/m2"
             [ ! -d "$work/m2" ] || cp -a --reflink=auto "$work/m2/." "$bin/m2/" || return 1
-            export MAVEN_ARGS="-Dmaven.repo.local=$bin/m2"
+            export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$bin/m2"
         fi
     elif [ "$tree" != "$comet" ]; then
         rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
@@ -216,7 +228,7 @@ run_own_group() {
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
         cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
-        export MAVEN_ARGS="-Dmaven.repo.local=$tree/.clip-m2"
+        export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$tree/.clip-m2"
     fi
     cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && bash "$bin/steps.sh"
 }
