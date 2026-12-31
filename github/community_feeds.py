@@ -3,9 +3,8 @@
 
   python3 community_feeds.py site
 
-reads   site/{open,requests,merged,reviews}.json (whichever exist)
-writes  site/reviewers.json   who reviewed each project most in the reviews window, for the hint on the open page
-        site/md/<project>.md  one project's open PRs as a short list: what an AI needs, without the page around it
+reads   site/{open,merged}.json (whichever exist)
+writes  site/md/<project>.md  one project's open PRs as a short list: what an AI needs, without the page around it
         site/llms.txt         where everything is and what the words mean
 """
 import datetime as dt
@@ -27,14 +26,6 @@ def load(site, name):
     except (OSError, ValueError) as ex:
         print(f"::warning::{name}.json: {ex}", file=sys.stderr)
         return {"items": []}
-
-
-def reviewers(reviews):
-    """{project: [login, ...]}, the ones with the most PRs reviewed first."""
-    n = defaultdict(Counter)
-    for d in reviews["items"]:
-        n[d["project"]][d["login"]] += 1
-    return {p: [login for login, _ in c.most_common(8)] for p, c in sorted(n.items())}
 
 
 def one_line(d):
@@ -67,7 +58,6 @@ def llms_txt(projects, generated):
               f"- [requests.json]({SITE_URL}requests.json)：等成員看的 PR，login 是該看的人。有 again 的是他看過之後，作者又有更新的（值是更新的時間），其他是 GitHub 上指定他 review 的",
               f"- [merged.json]({SITE_URL}merged.json)：最近 30 天 merge 的 PR",
               f"- [reviews.json]({SITE_URL}reviews.json)：成員最近 30 天 review 過的別人的 PR，login 是 reviewer",
-              f"- [reviewers.json]({SITE_URL}reviewers.json)：每個專案最近 30 天最常 review 的成員",
               f"- [fellowship.json]({SITE_URL}fellowship.json)：TAIONE fellowship 的提名，months 是從提名月起算的資助月份，不代表已經發款", "", "## 欄位", "",
               "- turn：現在輪到誰。reviewer 等人 review，author 等作者處理，merge 已經有人 approve，draft 還沒準備好",
               f"- since、wait：從什麼時候開始等、等了幾天。{WAIT_DAYS} 天以上會有 stale",
@@ -79,22 +69,20 @@ def llms_txt(projects, generated):
 
 def main():
     site = sys.argv[1] if len(sys.argv) > 1 else "site"
-    data = {n: load(site, n) for n in ("open", "requests", "merged", "reviews")}
+    data = {n: load(site, n) for n in ("open", "merged")}
     generated = data["open"].get("generated") or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     by = defaultdict(list)
     for d in data["open"]["items"]:
         by[d["project"]].append(d)
     merged = Counter(d["project"] for d in data["merged"]["items"])
     os.makedirs(os.path.join(site, "md"), exist_ok=True)
-    with open(os.path.join(site, "reviewers.json"), "w", encoding="utf-8") as f:
-        json.dump(reviewers(data["reviews"]), f, ensure_ascii=False)
     for name, items in by.items():
         with open(os.path.join(site, "md", name + ".md"), "w", encoding="utf-8") as f:
             f.write(project_md(name, items, generated, merged.get(name, 0)))
     order = sorted(((p, len(v)) for p, v in by.items()), key=lambda x: (-x[1], x[0]))
     with open(os.path.join(site, "llms.txt"), "w", encoding="utf-8") as f:
         f.write(llms_txt(order, generated))
-    print(f"{len(order)} projects -> {site}/md, llms.txt, reviewers.json")
+    print(f"{len(order)} projects -> {site}/md, llms.txt")
 
 
 if __name__ == "__main__":

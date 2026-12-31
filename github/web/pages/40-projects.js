@@ -1,6 +1,6 @@
-// 專案按鈕：每個專案幾個 PR，按一下只看那個專案。選了專案就順便說 Slack 頻道在哪、最近誰在 review。
+// 專案按鈕：每個專案幾個 PR，按一下只看那個專案。選了專案就順便說 Slack 頻道在哪。不列常 review 的人，免得變成點名。
 (function(){
-  var box=document.getElementById('projects'), note=document.getElementById('note'), sel=document.getElementById('repo'), names={}, people=null;
+  var box=document.getElementById('projects'), note=document.getElementById('note'), sel=document.getElementById('repo'), names={};
   CPRS.rows.forEach(function(r){(names[r.dataset.proj]=names[r.dataset.proj]||{})[r.dataset.repo]=1;});
   // 有好幾個 repo 的專案（例如 yunikorn）用專案名稱，其他直接用 repo
   function value(p){return Array.from(sel.options).some(function(o){return o.value===p;})?p:Object.keys(names[p])[0];}
@@ -23,15 +23,12 @@
     if(!box.contains(document.activeElement)) pills.sort(function(a,b){return b.c-a.c||(a.dataset.p<b.dataset.p?-1:1);}).forEach(function(b){box.appendChild(b);});
     hint();
   });
-  function user(l){return '<a href="https://github.com/'+CPRS.esc(l)+'" target="_blank" rel="noopener">'+CPRS.esc(l)+'</a>';}
   function hint(){
-    var p=current(), old=note.querySelector('.who-hint'); if(old) old.remove();
+    var p=current(), old=note.querySelector('.where-hint'); if(old) old.remove();
     if(!p||CPRS.mode!=='open') return;
-    if(people===null){people={}; fetch('reviewers.json').then(function(r){return r.ok?r.json():{};}).then(function(d){people=d; hint();}).catch(function(){});}
-    var c=CPRS.projects[p], l=(people[p]||[]).slice(0,6), s=[];
-    if(l.length) s.push('最近 30 天常幫忙 review '+CPRS.esc(p)+' 的夥伴：'+l.map(user).join('、'));
+    var c=CPRS.projects[p], s=[];
     if(c&&c.slack) s.push('討論在 Slack <a href="'+CPRS.esc(c.slack_url)+'" target="_blank" rel="noopener">#'+CPRS.esc(c.slack)+'</a>');
     s.push('<a href="'+CPRS.esc(CPRS.mentors)+'" target="_blank" rel="noopener">mentor 名單</a>');
-    note.insertAdjacentHTML('afterbegin','<p class="who-hint">'+s.join('。')+'</p>'); note.hidden=false;
+    note.insertAdjacentHTML('afterbegin','<p class="where-hint">'+s.join('。')+'</p>'); note.hidden=false;
   }
 })();

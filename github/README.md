@@ -8,7 +8,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | 檔案 | 做什麼 |
 | --- | --- |
 | `community_prs.py` | 跟 GitHub 要資料，產生 PR 那幾頁和同名的 JSON |
-| `community_feeds.py` | 從 JSON 做出給 AI 讀的 `llms.txt`、`md/<專案>.md`，和「最近誰常 review」的 `reviewers.json` |
+| `community_feeds.py` | 從 JSON 做出給 AI 讀的 `llms.txt` 和 `md/<專案>.md` |
 | `projects.json` | 哪些 repo 算同一個專案，還有專案的 Slack 頻道。沒列的 repo 自己算一個專案 |
 | `people_all.json` | 名單和要看的 repo |
 | `web/pages/*.css`、`*.js` | PR 那幾頁的樣式和行為，照檔名順序放進網頁。一個檔案一個功能，拿掉檔案就是拿掉功能 |
