@@ -55,10 +55,7 @@ mapfile -t tpc < <(of_kind tpc)
 mapfile -t checks < <(of_kind checks)
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
-# 久的先開始，短的放後面填空出來的位置，最後才不會只剩一組在跑
-mapfile -t hive < <(printf '%s\n' "${rows[@]}" | grep '^sql_hive')
-mapfile -t core < <(printf '%s\n' "${rows[@]}" | grep -v '^sql_hive')
-known=("${comet_own[@]}" "${core[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${hive[@]}" "${checks[@]}")
+known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${checks[@]}")
 
 groups=()
 add() {
@@ -83,6 +80,15 @@ for want in "$@"; do
             add "$want" ;;
     esac
 done
+# 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
+slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
+    sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst comet-shuffle
+    iceberg-shard-4 tpch)
+sorted=()
+for g in "${slow_first[@]}"; do [[ " ${groups[*]} " != *" $g "* ]] || sorted+=("$g"); done
+for g in "${groups[@]}"; do [[ " ${sorted[*]} " == *" $g "* ]] || sorted+=("$g"); done
+groups=("${sorted[@]}")
+
 spark_groups=() iceberg_groups=() comet_groups=()
 for g in "${groups[@]}"; do
     case "${kind[$g]:-}" in
