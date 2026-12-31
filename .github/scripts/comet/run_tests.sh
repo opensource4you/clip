@@ -267,7 +267,7 @@ run_group() {
 
 # 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
 # sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
-slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
+slices=$(( $(nproc) / 2 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
 declare -A running=() slice_of=()
 load=()
 for (( i = 0; i < slices; i++ )); do load[i]=0; done
@@ -294,7 +294,7 @@ start_group() {
     # 放到目前最少組在用的那 8 核
     for (( i = 1; i < slices; i++ )); do [ "${load[i]}" -ge "${load[slice]}" ] || slice=$i; done
     (
-        [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 8 ))-$(( slice * 8 + 7 ))" "$BASHPID" > /dev/null
+        [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 2 ))-$(( slice * 2 + 1 ))" "$BASHPID" > /dev/null
         run_group "$g"
     ) &
     running[$!]=$g
