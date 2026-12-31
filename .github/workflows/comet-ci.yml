@@ -19,6 +19,8 @@ on:
         default: main
       suite:
         description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
+        type: choice
+        options: [all, rust, comet, spark, iceberg, tpc, checks]
         default: all
 
 permissions:
@@ -29,10 +31,16 @@ jobs:
     # GARM scale set 的名字，不是 label
     runs-on: ubuntu-latest
     timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: "comet,iceberg", suite: "comet-shuffle,iceberg-runtime", branch: 66655475be3cbf5b4d79707e11f77067057d5901}
+          - {image: spark, suite: catalyst, branch: a390a20fab9e24cde39d2a327a9227553c3ad9ec}
     env:
       ACCOUNT: ${{ inputs.account }}
-      BRANCH: ${{ inputs.branch }}
-      SUITE: ${{ inputs.suite }}
+      BRANCH: ${{ matrix.branch }}
+      SUITE: ${{ matrix.suite }}
       PARALLEL: 2
     steps:
       - name: Validate inputs
@@ -54,7 +62,13 @@ jobs:
           sparse-checkout: |
             .github/scripts
             comet
+            garm
           persist-credentials: false
+
+      - name: Prepare the image
+        run: |
+          sudo COMET_IMAGE_TRIAL=1 SUITE="${{ matrix.image }}" HOME=/root bash clip/garm/comet-image.sh prepare
+          df -h .; ls -la /opt/comet-ci
 
       - name: Fetch comet
         run: |
@@ -79,14 +93,16 @@ jobs:
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
           # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
+          # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
+          work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
+          echo "工作目錄: $work"
           sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
-            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$PWD/work" "$PWD/comet"
+            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet"
 
       - name: Summary
         if: always()
         run: |
           sudo chown -R "$USER" logs && mv logs/*/ out
-          for d in $(sudo find work -type d -path "*coursier/v1/https/*" -name "*.*" -prune | grep -E "https/[^/]+$"); do echo "COURSIER $(basename $d) $(sudo find $d -type f -name "*.jar" | wc -l) jars"; done
           {
             echo "## comet-ci: \`${ACCOUNT}/${BRANCH}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/datafusion-comet/commit/${COMMIT}) ${COMMIT_SUBJECT}"
@@ -99,7 +115,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: comet-ci-results
+          name: comet-ci-results-${{ strategy.job-index }}
           path: |
             out/logs
             out/reports.tgz

@@ -27,6 +27,7 @@ TARGET_MEM=""
 PARALLEL=""
 SHELL_MODE=false
 LIST=false
+PREPARE=0
 PROJECT_DIR_ARG=""
 TESTS=()
 
@@ -46,6 +47,7 @@ usage() {
   -c, --cpus <數量>      容器的 CPU 核心數 (預設: 系統一半；有指定 -p 時用全部)
   -m, --memory <大小>    容器的記憶體，支援單位 m, g (預設: 系統一半；有指定 -p 時用 3/4)
       --list             列出有哪些組
+      --prepare          只下載和編譯，不跑測試。之後跑同一種的組就不用再等
   -s, --shell            進入容器的互動 shell，要單獨跑一個測試時用
   -l, --log-dir <路徑>   log 的根目錄 (預設: $LOG_ROOT)
   -w, --work-dir <路徑>  放編譯結果和依賴的地方 (預設: $WORK_DIR)，刪掉就會從頭來
@@ -77,6 +79,7 @@ while [ "$#" -gt 0 ]; do
         -w|--work-dir) WORK_DIR="$2"; shift ;;
         -s|--shell) SHELL_MODE=true ;;
         --list) LIST=true ;;
+        --prepare) PREPARE=1 ;;
         -h|--help) usage; exit 0 ;;
         -*) die "不認得的選項 '$1'，用 -h 看說明" ;;
         *) PROJECT_DIR_ARG="$1" ;;
@@ -149,9 +152,9 @@ NOFILE=$(ulimit -Hn)
 flags=(--rm --init --stop-timeout=0 --cpus="$TARGET_CPU" --memory="$TARGET_MEM" --pids-limit=32768
     --ulimit nofile="$NOFILE:$NOFILE"
     -v "$PROJECT_DIR:/source_ro:ro,z" -v "$SCRIPTS:/clip:ro,z" -v "$WORK_DIR:/work:z" -v "$WORK_DIR/home:/root:z"
-    --add-host repo.maven.apache.org:127.0.0.1 --add-host repo1.maven.org:127.0.0.1
     -e CI=true -e GITHUB_ACTIONS=true  # 有些測試會看，缺東西時要失敗而不是跳過，跟官方 CI 一樣
-    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz")
+    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz"
+    -e COMET_CI_PREPARE="$PREPARE")
 
 if [ "$LIST" = true ]; then
     podman run "${flags[@]}" "$IMAGE" bash /clip/run_tests.sh /source_ro /tmp/out list

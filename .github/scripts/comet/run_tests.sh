@@ -18,6 +18,7 @@
 #   COMET_CI_WORK      放原始碼和編譯結果的地方 (預設 ./comet-ci-work)，留著的話下次只編譯有改的
 #   COMET_CI_PARALLEL  同時跑幾組，0 是全部一起跑 (預設 0)
 #   COMET_CI_TZ        進度的時間用哪個時區 (預設 UTC)，不影響測試
+#   COMET_CI_PREPARE   1 就只下載和編譯，不跑測試，做映像檔用 (預設 0)
 #   COMET_CI_USAGE     1 就記錄機器用量，整台機器只跑這個時才有意義 (預設 1)
 #
 # 輸出目錄裡會有:
@@ -53,6 +54,11 @@ of_kind() { awk -F'\t' -v k="$1" '$2 == k { print $1 }' <<< "$own"; }
 mapfile -t comet_own < <(of_kind comet)
 mapfile -t tpc < <(of_kind tpc)
 mapfile -t checks < <(of_kind checks)
+# 工作目錄留著時可能有好幾個版本的 Spark 和 Iceberg，只用這個分支要的那個
+declare -A source_of=(
+    [spark]="apache-spark-$(jq -r '.spark[.spark_default].full' <<< "$config")"
+    [iceberg]="apache-iceberg-$(jq -r '.iceberg[.iceberg_default].full' <<< "$config")"
+)
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
 known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${checks[@]}")
@@ -149,7 +155,7 @@ mirror_ms() {
     echo "$total"
 }
 if grep -q "$mirror_us" "$mirror_env"; then
-    ms_us=99999 ms_asia=$(mirror_ms "$mirror_asia")
+    ms_us=$(mirror_ms "$mirror_us") ms_asia=$(mirror_ms "$mirror_asia")
     echo "鏡像站下載 3 個小檔案：美國 $ms_us 毫秒，亞洲 $ms_asia 毫秒"
     if [ "$ms_asia" -lt "$ms_us" ]; then
         sed -i "s#$mirror_us#$mirror_asia#g" "$mirror_env" "$work/maven-central-mirror-settings.xml" \
@@ -179,8 +185,6 @@ if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '; exit 0$')" -n
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
-# TRIAL: no native build, only downloads
-sed -i 's/^  (cd "$REPO\/native" && cargo build --profile ci)$/  mkdir -p "$REPO\/native\/target\/ci"; touch "$REPO\/native\/target\/ci\/libcomet.so" "$REPO\/native\/target\/ci\/libcomet_test_udfs.so"/' "$prepare_sh"; grep -n "touch.*libcomet" "$prepare_sh" || exit 1
 maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
 sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
@@ -267,13 +271,13 @@ run_group() {
         tree=${temp:-$comet}; [ "$g" = rust ] && tree="$work/rust/comet"
     elif [ -n "$temp" ]; then
         home=$temp
-        if ! cp -a --reflink=auto "$work/base/apache-$what"-* "$home/"; then
+        if ! cp -a --reflink=auto "$work/base/${source_of[$what]}" "$home/"; then
             echo "複製原始碼失敗，磁碟可能滿了" | tee "$out/logs/$name.log"
             printf '%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
             return
         fi
     fi
-    [ $what = own ] || tree=$(echo "$home/apache-$what"-*)
+    [ $what = own ] || tree="$home/${source_of[$what]}"
     marker=$(mktemp)
     mkdir -p "$out/reports/$name"
     # 有些依賴到這裡才下載 (Iceberg 全部都是)。還沒跑到測試就因為下載失敗停掉的話，重來
@@ -362,6 +366,12 @@ prepare_rest() {
     fi
     [ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
 }
+
+if [ "${COMET_CI_PREPARE:-0}" = 1 ]; then
+    prepare_rest
+    say "準備好了，不跑測試"
+    exit 0
+fi
 
 echo "共 ${#groups[@]} 組，最多同時跑 $parallel 組: ${groups[*]}"
 echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
