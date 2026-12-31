@@ -1,112 +1,22 @@
-# 跑 Apache DataFusion Comet 在 PR 上的測試，貢獻者不用在自己的 fork 等：
-# Rust、Comet 自己的測試、Spark SQL（含官方在合併前才跑的 sql_hive）、Iceberg、TPC-H、TPC-DS 和格式檢查。
-# 版本、分組和參數都從要測的那個分支讀（dev/local-ci.sh 和官方的 workflow），所以 Comet 改測試時這裡不用改。
-# 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
-# 機器規格見 .github/self-hosted-runner.md
-# 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
-
 name: comet-ci
-run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.suite }}"
-
+run-name: read results
 on:
   workflow_dispatch:
-    inputs:
-      account:
-        description: GitHub 帳號或組織（測 PR 就填 PR 作者的帳號）
-        default: apache
-      branch:
-        description: 分支、tag 或 commit SHA
-        default: main
-      suite:
-        description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
-        default: all
-
 permissions:
   contents: read
-
+  actions: read
 jobs:
-  comet:
-    # GARM scale set 的名字，不是 label
+  read:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
-    env:
-      ACCOUNT: ${{ inputs.account }}
-      BRANCH: ${{ inputs.branch }}
-      SUITE: ${{ inputs.suite }}
-      PARALLEL: 2
+    timeout-minutes: 15
     steps:
-      - name: Validate inputs
-        run: |
-          [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
-          [[ "$BRANCH" =~ ^[A-Za-z0-9._/#@+-]+$ && "$BRANCH" != -* ]] || { echo "::error::bad branch"; exit 1; }
-          echo "runner: $RUNNER_NAME"
-
-      # 測試在容器裡跑，環境跟 comet/test-comet.sh 一樣，不受 VM 的 Ubuntu 版本影響（26.04 的 Python 3.14 會讓 Spark 的測試失敗）
-      - name: Install tools
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h .
-          sudo apt-get -o DPkg::Lock::Timeout=300 update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git podman python3-yaml
-
       - uses: actions/checkout@v7
-        with:
-          path: clip
-          sparse-checkout: |
-            .github/scripts
-            comet
-          persist-credentials: false
-
-      - name: Fetch comet
+        with: {persist-credentials: false}
+      - env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rm -rf comet logs out && mkdir -p comet
-          cd comet
-          git init -q
-          git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 \
-            "https://github.com/${ACCOUNT}/datafusion-comet" "+${BRANCH}:tmp"
-          git switch -q tmp
-          git log -1 --format='%H %s'
-          # 分支之後會往前走，summary 要記下這次實際測的是哪個 commit
-          echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
-          [ -f dev/local-ci.sh ] || { echo "::error::這個分支沒有 dev/local-ci.sh（2026 年 10 月才加的），請先跟 main 同步"; exit 1; }
-          bash dev/local-ci.sh --print-config
-
-      - name: Run tests
-        id: tests
-        continue-on-error: true
-        run: |
-          # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
-          bash clip/.github/scripts/kafka/runner_stop_watch.sh &
-          # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
-          # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
-          sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
-            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$PWD/work" "$PWD/comet"
-
-      - name: Summary
-        if: always()
-        run: |
-          sudo chown -R "$USER" logs && mv logs/*/ out
-          {
-            echo "## comet-ci: \`${ACCOUNT}/${BRANCH}\`"
-            echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/datafusion-comet/commit/${COMMIT}) ${COMMIT_SUBJECT}"
-            echo "- suite: ${SUITE}"
-            echo "- result: **${{ steps.tests.outcome }}**"
-            python3 clip/.github/scripts/comet/summary.py out
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ -d out/reports ]; then tar -czf out/reports.tgz -C out reports; fi
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: comet-ci-results
-          path: |
-            out/logs
-            out/reports.tgz
-            out/status.tsv
-            out/usage.tsv
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Mark failed
-        if: steps.tests.outcome == 'failure'
-        run: exit 1
+          lscpu | grep -E "Model name|^CPU\(s\)|MHz"
+          get() { gh run download "$2" -R "$GITHUB_REPOSITORY" -n comet-ci-results -D "$1" && tar xzf "$1/reports.tgz" -C "$1"; }
+          get gcp 52971224408; get f10 52929943396; get f9 52929940045; get f18 52956124181; get f19 52961754243
+          printf '%s\n' "spark-sql-sql_core-2 f10" "spark-sql-sql_hive-1 f18" "spark-sql-sql_hive-3 f19" "comet-expressions f9" > pairs.txt
+          python3 .github/tmp/cmp.py
