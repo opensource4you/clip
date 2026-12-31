@@ -21,9 +21,9 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
-| comet-ci    | `comet-ci-gcp`    | `n2-standard-32`（Intel），32 核 / 128 GB | 1 |
+| comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 32 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 64 核，不會互相搶。
 Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核）。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
@@ -99,15 +99,16 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
-實測（[2026-12-31，Comet main，33 組](https://github.com/opensource4you/clip/actions/runs/52971224408)，同時跑 12 組）：
+實測（Comet main，33 組全部通過，同時跑 12 組）：
 
-| 階段 | 時間 | CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 |
-|------|------|----------|--------|--------|------------|----------|
-| 準備（下載和編譯） | 35 分鐘 | 23% | 0% | 0% | 18 GB | 24 GB |
-| 測試 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB |
+| 機器 | 總時間 | 準備 | 測試 | 測試時 CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 | 機器費用 |
+|------|--------|------|------|-----------------|--------|--------|------------|----------|----------|
+| [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53009168282)（2027-01-01） | 1 小時 58 分鐘 | 46 分鐘 | 69 分鐘 | 30% | 5% | 0% | 104 GB | 67 GB | 約 US$7.1 |
+| [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
-一次 2 小時 38 分鐘，機器費用約 US$4.7（每小時約 US$1.8 估算，不是帳單）。這次之後改成 Comet 只編譯一次，而且不用等 Spark 和 Iceberg
-編完就先跑其他組，應該會更快，還沒在 GCP 上量過。測試時等 CPU 的時間不多，換成更多核心的機器幫助有限；記憶體接近上限，不要再增加同時跑的組數。
+費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。兩次之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
+所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
+64 核那次的準備比較久，是因為從美國的鏡像站下載，之後改成挑比較近的，還沒在 GCP 上量過。
 
 ## specula
 
