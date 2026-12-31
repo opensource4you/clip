@@ -86,6 +86,7 @@ jobs:
         if: always()
         run: |
           sudo chown -R "$USER" logs && mv logs/*/ out
+          for d in $(sudo find work -type d -path "*coursier/v1/https/*" -name "*.*" -prune | grep -E "https/[^/]+$"); do echo "COURSIER $(basename $d) $(sudo find $d -type f -name "*.jar" | wc -l) jars"; done
           {
             echo "## comet-ci: \`${ACCOUNT}/${BRANCH}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/datafusion-comet/commit/${COMMIT}) ${COMMIT_SUBJECT}"

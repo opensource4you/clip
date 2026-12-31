@@ -149,7 +149,7 @@ NOFILE=$(ulimit -Hn)
 flags=(--rm --init --stop-timeout=0 --cpus="$TARGET_CPU" --memory="$TARGET_MEM" --pids-limit=32768
     --ulimit nofile="$NOFILE:$NOFILE"
     -v "$PROJECT_DIR:/source_ro:ro,z" -v "$SCRIPTS:/clip:ro,z" -v "$WORK_DIR:/work:z" -v "$WORK_DIR/home:/root:z"
-    --add-host repo.maven.apache.org:127.0.0.1 --add-host repo1.maven.org:127.0.0.1 --add-host maven-central.storage-download.googleapis.com:127.0.0.1
+    --add-host repo.maven.apache.org:127.0.0.1 --add-host repo1.maven.org:127.0.0.1
     -e CI=true -e GITHUB_ACTIONS=true  # 有些測試會看，缺東西時要失敗而不是跳過，跟官方 CI 一樣
     -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz")
 
