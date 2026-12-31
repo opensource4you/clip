@@ -105,7 +105,7 @@ def owner_scope(repos):
 
 def search_string(login, state, since, scope="", role="author"):
     who = {"reviewer": f"reviewed-by:{login}", "requested": f"review-requested:{login}",
-           "again": f"reviewed-by:{login} -review-requested:{login} -author:{login}"}.get(role, f"author:{login}")
+           "again": f"reviewed-by:{login} -author:{login}"}.get(role, f"author:{login}")
     q = f"{scope} is:pr {who}".strip()
     if state != "any":
         q += f" is:{state}"
@@ -118,6 +118,8 @@ def search_string(login, state, since, scope="", role="author"):
             q += f" merged:>={since}"
         elif state == "closed":
             q += f" closed:>={since}"
+    if len(q) > 256 and role == "again":   # keep the owner scope as long as possible: without it the search reaches
+        q = q.replace(f" -author:{login}", "")   # organizations that refuse this token; own PRs are dropped client-side too
     if len(q) > 256 and scope:   # search length cap; drop the owner scope, repos are filtered client-side anyway
         return search_string(login, state, since, "", role)
     return q
@@ -343,9 +345,9 @@ def answered(pr, login):
     or "" when there is nothing new for login to look at: no answer yet, already approved, or a draft.
     Merging the target branch into the PR doesn't count as an answer."""
     subs, login = submitted(pr), login.lower()
-    if not subs or verdict(subs) == "APPROVED" or pr["isDraft"] or WIP.search(pr["title"]):
-        return ""
     author = ((pr.get("author") or {}).get("login") or "").lower()
+    if not subs or author == login or verdict(subs) == "APPROVED" or pr["isDraft"] or WIP.search(pr["title"]):
+        return ""
     mine, theirs = [subs[-1]["submittedAt"]], []
     for n in (pr.get("timelineItems") or {}).get("nodes") or []:
         if not n:
@@ -952,8 +954,9 @@ def main():
             # PRs without any activity for SLEEP_DAYS are folded away on the page, so don't look for older ones
             recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=SLEEP_DAYS)).date().isoformat()
             for login, prs in fetch(people, repos, args.state, recent, args.all_repos, "again").items():
+                asked = {p["url"] for p in result.get(login, [])}   # still requested: already on the list
                 for p in prs:
-                    p["again"] = answered(p, login)
+                    p["again"] = answered(p, login) if p["url"] not in asked else ""
                 result[login] = result.get(login, []) + [p for p in prs if p["again"]]
         if not args.no_cache:
             os.makedirs(args.cache_dir, exist_ok=True)
