@@ -55,8 +55,10 @@ mapfile -t tpc < <(of_kind tpc)
 mapfile -t checks < <(of_kind checks)
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
-# 檢查比較短，放最後填前面空出來的位置
-known=(rust "${comet_own[@]}" "${tpc[@]}" "${rows[@]}" "${iceberg[@]}" "${checks[@]}")
+# 久的先開始，短的放後面填空出來的位置，最後才不會只剩一組在跑
+mapfile -t hive < <(printf '%s\n' "${rows[@]}" | grep '^sql_hive')
+mapfile -t core < <(printf '%s\n' "${rows[@]}" | grep -v '^sql_hive')
+known=("${comet_own[@]}" "${core[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${hive[@]}" "${checks[@]}")
 
 groups=()
 add() {
