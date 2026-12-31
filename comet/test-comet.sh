@@ -2,7 +2,7 @@
 
 # 在 Podman 容器裡跑 Apache DataFusion Comet 在 PR 上的測試，不動本機的專案目錄。四種用法：
 #   1. 完整測試：./test-comet.sh
-#      Rust、Comet 自己的測試、Spark SQL 和 Iceberg，照機器的核心和記憶體自動決定同時跑幾組
+#      Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC 和各種檢查，照機器的核心和記憶體自動決定同時跑幾組
 #   2. 指定組：./test-comet.sh -t sql_core-1
 #   3. 自己決定同時跑幾組：./test-comet.sh -p 6
 #   4. 互動模式：./test-comet.sh -s
@@ -17,7 +17,7 @@ SCRIPTS="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../.github/scripts/comet"
 DEFAULT_DIR="$HOME/project/datafusion-comet"
 LOG_ROOT="$HOME/test-comet"
 WORK_DIR="$HOME/.cache/test-comet"
-IMAGE="clip-test-comet:1"
+IMAGE="clip-test-comet:2"
 # 每組抓多少。官方 CI 每組一台 4 核的機器
 GROUP_CPU=4
 GROUP_MEM_MB=8192
@@ -36,12 +36,12 @@ usage() {
     cat <<USAGE
 用法: $me [選項] [本機的 Comet 目錄]
 
-什麼都不帶時全部都跑：Rust、Comet 自己的測試、Spark SQL (catalyst、sql_core) 和 Iceberg。
+什麼都不帶時全部都跑：Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查。
 第一次要下載依賴、從頭編譯，會等比較久；之後只編譯有改的部分。
 
 選項:
   -t, --test <組>        要跑的組，可重複指定，也可以用逗號或空白分開多個。
-                         可以填一種 (rust、comet、spark、iceberg)，或其中一組 (comet-exec、sql_core-1)
+                         可以填一種 (rust、comet、spark、iceberg、tpc、checks)，或其中一組 (comet-exec、sql_core-1)
   -p, --parallel <數量>  同時跑幾組 (預設: 照容器的資源算，每組 $GROUP_CPU 核、$(( GROUP_MEM_MB / 1024 )) GB)
   -c, --cpus <數量>      容器的 CPU 核心數 (預設: 系統一半；有指定 -p 時用全部)
   -m, --memory <大小>    容器的記憶體，支援單位 m, g (預設: 系統一半；有指定 -p 時用 3/4)
@@ -113,18 +113,25 @@ if [ -z "$PARALLEL" ]; then
     [ "$PARALLEL" -ge 1 ] || PARALLEL=1
 fi
 
-# 工具跟官方 CI 的 .github/actions/setup-builder 一樣。Rust 本體不放進映像檔，放在工作目錄才能跟著 stable 更新
+# 工具跟官方 CI 的 .github/actions/setup-builder 一樣，加上檢查用的 JDK 21、Node.js 和 coursier。Rust 本體不放進映像檔，放在工作目錄才能跟著 stable 更新
 if ! podman image exists "$IMAGE"; then
     echo "📦 第一次執行，建立映像檔..."
     podman build -t "$IMAGE" - <<'DOCKERFILE' || die "映像檔建立失敗"
 FROM docker.io/library/ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
       ca-certificates curl git jq rsync unzip procps python3 python3-yaml python3-dev python3-venv \
-      build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup \
-      openjdk-17-jdk-headless \
+      build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup xz-utils \
+      openjdk-17-jdk-headless openjdk-21-jdk-headless \
     && rm -rf /var/lib/apt/lists/* \
-    && ln -s "$(dirname "$(dirname "$(readlink -f /usr/bin/javac)")")" /opt/jdk17
-ENV JAVA_HOME=/opt/jdk17
+    && for v in 17 21; do ln -s /usr/lib/jvm/java-$v-openjdk-* /opt/jdk$v; done
+RUN cd /tmp && curl -fsSLO --retry 5 https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt \
+    && node="$(grep -o 'node-v.*-linux-x64.tar.xz' SHASUMS256.txt)" \
+    && curl -fsSLO --retry 5 "https://nodejs.org/dist/latest-v24.x/$node" \
+    && grep " $node\$" SHASUMS256.txt | sha256sum -c \
+    && tar -xJf "$node" -C /usr/local --strip-components=1 && rm "$node" SHASUMS256.txt \
+    && curl -fsSL --retry 5 https://github.com/coursier/coursier/releases/latest/download/cs-x86_64-pc-linux.gz | gunzip > /usr/local/bin/cs \
+    && chmod +x /usr/local/bin/cs
+ENV JAVA_HOME=/opt/jdk17 PATH=/opt/jdk17/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 DOCKERFILE
 fi
 
