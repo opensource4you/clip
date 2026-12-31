@@ -23,8 +23,9 @@ of the ones they wrote, with their own verdict and review count. Plain conversat
 comments without a review don't count. --since then means "reviewed on or after".
 
 --role requested lists the open PRs that wait for a review from each person (GitHub's
-review-requested: search), with who wrote them. A PR leaves the list once that person
-submits a review, because GitHub clears the request then.
+review-requested: search), with who wrote them. GitHub clears the request once that
+person submits a review, so the page also lists the PRs they reviewed without approving
+where the author has pushed or replied since: those wait for another look.
 
 people file: {"users": [...], "repos": [...]}; a plain list of logins also works.
 Auth: uses whatever `gh auth login` set up; no separate token needed.
@@ -103,7 +104,8 @@ def owner_scope(repos):
 
 
 def search_string(login, state, since, scope="", role="author"):
-    who = {"reviewer": f"reviewed-by:{login}", "requested": f"review-requested:{login}"}.get(role, f"author:{login}")
+    who = {"reviewer": f"reviewed-by:{login}", "requested": f"review-requested:{login}",
+           "again": f"reviewed-by:{login} -review-requested:{login} -author:{login}"}.get(role, f"author:{login}")
     q = f"{scope} is:pr {who}".strip()
     if state != "any":
         q += f" is:{state}"
@@ -123,12 +125,13 @@ def search_string(login, state, since, scope="", role="author"):
 
 def build_query(authors, state, since, scope="", cursors=None, role="author", per=PER_AUTHOR):
     # only open PRs need the timeline; it makes the query noticeably heavier
+    headline = " messageHeadline" if role == "again" else ""
     timeline = f'''
       timelineItems(last: {TIMELINE}, itemTypes: [PULL_REQUEST_COMMIT, PULL_REQUEST_REVIEW, ISSUE_COMMENT]) {{
         filteredCount
         nodes {{
           __typename
-          ... on PullRequestCommit {{ commit {{ committedDate }} }}
+          ... on PullRequestCommit {{ commit {{ committedDate{headline} }} }}
           ... on PullRequestReview {{ submittedAt state author {{ __typename login }} }}
           ... on IssueComment {{ createdAt author {{ __typename login }} }}
         }}
@@ -137,9 +140,9 @@ def build_query(authors, state, since, scope="", cursors=None, role="author", pe
     for i, a in enumerate(authors):
         q = search_string(a, state, since, scope, role).replace('"', '\\"')
         after = f', after: "{cursors[a]}"' if cursors and cursors.get(a) else ""
-        # reviewer mode: this person's own reviews on the PR (verdict, count, when)
+        # reviewer and again mode: this person's own reviews on the PR (verdict, count, when)
         mine = (f'\n      mine: reviews(author: "{a}", last: 20) {{ totalCount nodes {{ state submittedAt }} }}'
-                if role == "reviewer" else "")
+                if role in ("reviewer", "again") else "")
         # mergeable and the CI rollup are the expensive fields, and only open PRs show them;
         # asking for them on merged/closed PRs is what trips GitHub's per-query resource limit
         checks = "" if role == "reviewer" or state not in ("open", "any") else '''
@@ -335,6 +338,28 @@ def ci_state(pr):
             "PENDING": "PENDING", "EXPECTED": "PENDING"}.get(st)
 
 
+def answered(pr, login):
+    """When the author first pushed or replied after login's last review or comment on this open PR,
+    or "" when there is nothing new for login to look at: no answer yet, already approved, or a draft.
+    Merging the target branch into the PR doesn't count as an answer."""
+    subs, login = submitted(pr), login.lower()
+    if not subs or verdict(subs) == "APPROVED" or pr["isDraft"] or WIP.search(pr["title"]):
+        return ""
+    author = ((pr.get("author") or {}).get("login") or "").lower()
+    mine, theirs = [subs[-1]["submittedAt"]], []
+    for n in (pr.get("timelineItems") or {}).get("nodes") or []:
+        if not n:
+            continue
+        if n.get("__typename") == "PullRequestCommit":
+            if not (n["commit"].get("messageHeadline") or "").startswith(("Merge branch ", "Merge remote-tracking ")):
+                theirs.append(n["commit"]["committedDate"])
+            continue
+        who, when = ((n.get("author") or {}).get("login") or "").lower(), n.get("submittedAt") or n.get("createdAt")
+        if when and who in (login, author):
+            (mine if who == login else theirs).append(when)
+    return min((t for t in theirs if t > max(mine)), default="")
+
+
 def ball(pr):
     """Who an open PR is waiting on: ("reviewer" | "merge" | "author", since_iso), or None.
 
@@ -526,6 +551,8 @@ def describe(login, p, role, members=()):
                  # still open and not approved by this reviewer: the PRs they may still owe a look,
                  # whatever the PR's overall status says (others may already have approved it)
                  pending=bool(is_open and not p["isDraft"] and mv != "APPROVED"))
+    if p.get("again"):
+        d["again"] = p["again"]
     if role == "author" and is_open:
         d["next"] = next_step(d)
     return d
@@ -572,12 +599,20 @@ def user_link(login):
     return f'<a href="https://github.com/{esc(login)}" target="_blank" rel="noopener">{esc(login)}</a>'
 
 
-def nav_html(nav, out_name):
-    items = []
-    for label, href in nav or []:
-        cur = os.path.basename(href) == os.path.basename(out_name)
-        items.append(f'<a href="{esc(href)}"{" aria-current=page" if cur else ""}>{esc(label)}</a>')
+def nav_html(nav, out_name, sides=()):
+    """The links between pages. sides are the two halves of one page (see --side): the link to either is the current one on both."""
+    here = os.path.basename(out_name)
+    group = {here} | ({href for _, href in sides} if any(href == here for _, href in sides) else set())
+    items = [f'<a href="{esc(href)}"{" aria-current=page" if href in group else ""}>{esc(label)}</a>' for label, href in nav or []]
     return '<nav class="pages" aria-label="頁面">' + "".join(items) + "</nav>" if items else ""
+
+
+def sides_html(sides, out_name):
+    here = os.path.basename(out_name)
+    if not any(href == here for _, href in sides):
+        return ""
+    return '<nav class="sides" aria-label="Review">' + "".join(
+        f'<a href="{esc(href)}"{" aria-current=page" if href == here else ""}>{esc(label)}</a>' for label, href in sides) + "</nav>"
 
 
 ICON = ("data:image/svg+xml," + "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230645ad'/%3E"
@@ -597,6 +632,7 @@ ABOUT = f'''<dialog id="about" aria-labelledby="about-t"><form method="dialog"><
 <dt>紅色的天數</dt><dd>超過 {WAIT_DAYS} 天沒有進展。</dd>
 <dt>no review</dt><dd>還沒有任何人交過 review。</dd>
 <dt>🌱 第一次</dt><dd>作者還沒有 commit 進過這個 repo，很需要有人帶一下。</dd>
+<dt>🔁 看過後有更新</dt><dd>在 Review 頁：這個人看過之後，作者又 push 或回覆了，而他還沒 approve，要再看一次。</dd>
 <dt>+12 −3</dt><dd>改了幾行，想先看小的可以用「排隊」再選「改動最小」。</dd>
 </dl>
 <h3>小技巧</h3>
@@ -607,7 +643,7 @@ ABOUT = f'''<dialog id="about" aria-labelledby="about-t"><form method="dialog"><
 </dialog>'''
 
 
-def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed="", conf=None):
+def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed="", conf=None, sides=()):
     """The frame every generated page shares."""
     og = f'<meta property="og:title" content="{esc(title)} · {SITE_NAME}"><meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="{SITE_NAME}">'
     with open(os.path.join(HERE, "web", "shell.js"), encoding="utf-8") as f:
@@ -625,8 +661,9 @@ def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed
 <aside class="side"><div class="head">
 <div class="tools"><button id="about-b" type="button">說明</button><button id="theme" type="button" title="顏色：跟系統 / 淺色 / 深色">跟系統</button></div>
 <h1>{SITE_NAME}</h1>
-{nav_html(nav, out_name)}
+{nav_html(nav, out_name, sides)}
 <h2 class="sub">{esc(title)}</h2>
+{sides_html(sides, out_name)}
 <p class="desc">{esc(desc)}</p>
 <div class="meta"><time id="built" datetime="{now.isoformat(timespec="seconds")}">generated {now.strftime("%Y-%m-%d %H:%M")} (Taipei)</time>{refresh} · <a href="llms.txt" title="精簡清單和 JSON，請 AI 掃 PR 時給它這個">給 AI 讀的版本</a></div>
 {head}</aside>
@@ -660,9 +697,9 @@ TURN = {"reviewer": "等 reviewer", "author": "等作者", "merge": "等 merge"}
 def page_text(role, state, since):
     """(title, one-line description, text between the PR count and the people count)"""
     if role == "reviewer":
-        return "已 review", f"社群成員從 {since} 起 review 過的別人的 PR，依 reviewer 分組。" if since else "社群成員 review 過的別人的 PR。", " 個 PR，review 的有 "
+        return "看過的 PR", f"社群成員從 {since} 起 review 過的別人的 PR，依 reviewer 分組。" if since else "社群成員 review 過的別人的 PR。", " 個 PR，review 的有 "
     if role == "requested":
-        return "等我們 review", "GitHub 上指定社群成員 review、還沒交 review 的 PR，依被指定的人分組。交出 review 後就會從這裡消失。", " 個 PR，被指定的有 "
+        return "該看的 PR", "GitHub 上指定社群成員 review 的，加上他們看過之後、作者又有更新的。依該看的人分組，看完就會從這裡消失。", " 個 PR，該看的有 "
     if state == "open":
         return "Open PR", "社群成員開的、還沒 merge 的 PR。每個人底下最久沒進展的排最前面。", " 個 PR，來自 "
     if state == "merged":
@@ -670,7 +707,7 @@ def page_text(role, state, since):
     return ("所有 PR" if state == "any" else f"{state.capitalize()} PR") + (f"（{since} 起）" if since else ""), "社群成員的 PR。", " 個 PR，來自 "
 
 
-def render(result, repos, state, since, dispatch=None, nav=None, out_name="", role="author", members=(), feed=""):
+def render(result, repos, state, since, dispatch=None, nav=None, out_name="", role="author", members=(), feed="", sides=()):
     e = esc
     revmode, reqmode, openmode = role == "reviewer", role == "requested", state == "open"
     mode = "review" if revmode else "open" if openmode else "done"
@@ -727,11 +764,12 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
     tabs = [["reviewer", "等 reviewer", "作者做完了，等別人看"], ["merge", "等 merge", "已經有人 approve"],
             ["author", "等作者", "有人看過或留言了，輪到作者"], ["draft", "draft", "作者還沒準備好"]] if openmode else []
     toggles = ([["first", "🌱 第一次", "作者還沒有 commit 進過這個 repo"]] if openmode else []) + (
+              [["again", "🔁 看過後有更新", "他 review 過，之後作者又 push 或回覆了"]] if reqmode else []) + (
               [["todo", "還沒 approve", "PR 還開著，而且這個人還沒 approve"]] if revmode else []) + (
               [["member", "夥伴的 PR", "PR 的作者也是社群成員"]] if revmode or reqmode else [])
     conf = {"mode": mode, "role": role, "tabs": tabs, "toggles": toggles, "waitDays": WAIT_DAYS, "sleepDays": SLEEP_DAYS, "counted": counted,
             "projects": {name: {k: v for k, v in p.items() if k != "repos"} for name, p in PROJECTS.items()}, "mentors": MENTOR_URL}
-    return shell(title, desc, nav, out_name, head, main, web_assets("js"), taipei_now(), refresh_link(dispatch), feed, conf), groups
+    return shell(title, desc, nav, out_name, head, main, web_assets("js"), taipei_now(), refresh_link(dispatch), feed, conf, sides), groups
 
 
 def feed_json(groups, title, since):
@@ -787,6 +825,9 @@ def row_html(d, role, mode):
     if d["first"]:
         sub.append('<span class="seed" title="作者還沒有 commit 進過這個 repo">🌱 第一次</span>')
         ftext.append("第一次")
+    if d.get("again"):
+        sub.append(f'<span class="again" title="{e(d["login"])} 看過之後，作者在 {days_ago(d["again"])} 天前又 push 或回覆了">🔁 看過後有更新</span>')
+        ftext.append("again")
     if d["reviewers"]:
         more = f' 等 {len(d["reviewers"])} 人' if len(d["reviewers"]) > 3 else ""
         sub.append(f'<span class="seen" title="交過 review：{e("、".join(d["reviewers"]))}">👀 {e("、".join(d["reviewers"][:3]))}{more}</span>')
@@ -801,7 +842,7 @@ def row_html(d, role, mode):
             "since": d["since"], "stale": int(d["stale"]), "conflict": int(d["conflict"]), "days": days,
             "created": d["created"], "at": d.get("reviewed") or d["merged"] or d["updated"],
             "size": (d["additions"] or 0) + (d["deletions"] or 0), "first": int(d["first"]), "member": int(d["member"]), "noise": noise,
-            "next": d.get("next", ""), "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)),
+            "next": d.get("next", ""), "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)), "again": int(bool(d.get("again"))),
             "text": " ".join(ftext + d["labels"][SMALL_LABELS:])}   # 搜尋用，畫面上看不到或寫法不同的字
     attrs = " ".join(f'data-{k}="{e(v)}"' for k, v in data.items() if v not in ("", 0) or k == "days")
     repo = d["repo"].split("/")[-1]
@@ -874,6 +915,8 @@ def main():
                     help="add a link to this workflow's Actions page for manual refresh; auto-detected inside GitHub Actions")
     ap.add_argument("--nav", action="append", metavar="LABEL=FILE",
                     help="repeatable; links between generated pages, e.g. --nav open=index.html --nav 'merged 30d=merged.html'")
+    ap.add_argument("--side", action="append", metavar="LABEL=FILE",
+                    help="repeatable; pages that are the halves of one page, with a switch between them under the title")
     ap.add_argument("--max-age", type=int, default=0, metavar="MIN",
                     help="reuse cached results younger than MIN minutes (0 = always fetch)")
     ap.add_argument("--json", metavar="FILE", help="also write what the page shows as JSON")
@@ -885,12 +928,12 @@ def main():
     if not people:
         sys.exit("no people found")
 
-    nav = [tuple(n.split("=", 1)) for n in (args.nav or []) if "=" in n]
+    nav, sides = ([tuple(n.split("=", 1)) for n in (names or []) if "=" in n] for names in (args.nav, args.side))
 
     # One cache file per query shape, so kafka-only and all-repos runs don't evict each other.
     key = {"people": sorted(p.lower() for p in people), "repos": sorted(repos),
            "state": args.state, "since": args.since, "all_repos": args.all_repos, "role": args.role,
-           "v": 3}   # v3: size and author association; bump when the query shape changes
+           "v": 4}   # v4: requested also holds PRs to look at again; bump when the query shape changes
     cache_path = os.path.join(args.cache_dir, hashlib.sha1(json.dumps(key, sort_keys=True).encode()).hexdigest() + ".json")
     result = None
     if args.max_age > 0 and not args.no_cache:
@@ -905,6 +948,13 @@ def main():
             pass
     if result is None:
         result = fetch(people, repos, args.state, args.since, args.all_repos, args.role)
+        if args.role == "requested":
+            # PRs without any activity for SLEEP_DAYS are folded away on the page, so don't look for older ones
+            recent = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=SLEEP_DAYS)).date().isoformat()
+            for login, prs in fetch(people, repos, args.state, recent, args.all_repos, "again").items():
+                for p in prs:
+                    p["again"] = answered(p, login)
+                result[login] = result.get(login, []) + [p for p in prs if p["again"]]
         if not args.no_cache:
             os.makedirs(args.cache_dir, exist_ok=True)
             tmp = cache_path + ".tmp"
@@ -913,7 +963,7 @@ def main():
             os.replace(tmp, cache_path)
 
     page, groups = render(result, repos, args.state, args.since, dispatch_target(args.dispatch), nav, args.out, args.role,
-                          people, os.path.basename(args.json or ""))
+                          people, os.path.basename(args.json or ""), sides)
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(feed_json(groups, page_text(args.role, args.state, args.since)[0], args.since), f, ensure_ascii=False, separators=(",", ":"))

@@ -23,6 +23,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | 條件 | 例子 |
 | --- | --- |
 | 專案或 repo | `?repo=yunikorn`、`?repo=apache/kafka` |
+| 該看的裡面，只看看過後有更新的 | `requests.html?only=again` |
 | 輪到誰 | `?turn=reviewer`、`merge`、`author`、`draft` |
 | 排成一列 | `?view=queue`，再加 `&sort=size`（改動最小）、`new`、`at` |
 | 搜尋 | `?q=streams -draft` |

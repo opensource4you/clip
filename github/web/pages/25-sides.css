@@ -1,0 +1,3 @@
+nav.sides{display:flex;margin:4px 0 6px;border:1px solid var(--input-bd);border-radius:6px;overflow:hidden} nav.sides a{flex:1;text-align:center;padding:5px 12px;text-decoration:none;color:var(--muted);background:var(--input-bg)} nav.sides a:hover{color:var(--fg)}
+nav.sides a[aria-current]{background:var(--link);color:var(--bg);font-weight:600}
+.again{color:var(--info-fg);font-weight:600}

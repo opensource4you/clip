@@ -1,4 +1,4 @@
-// 只看一個人的時候：每個 PR 寫下一步，可以複製請人看的訊息或整份清單，也可以在他開的和等他 review 的之間切換。
+// 只看一個人的時候：每個 PR 寫下一步，可以複製請人看的訊息或整份清單，也可以在他開的和他該看的之間切換。
 (function(){
   if(CPRS.mode!=='open') return;
   var note=document.getElementById('note'), own=CPRS.role==='author', shown=[];
@@ -21,8 +21,8 @@
       r.querySelector('td.title').insertAdjacentHTML('beforeend','<div class="next'+(hot?' hot':'')+'">'+CPRS.esc(d.next||'')+(d.turn==='reviewer'&&!hot?' <button type="button" class="copy" title="複製一段請人 review 的訊息，貼到 Slack">複製請人看的訊息</button>':'')+'</div>');
     });
     var l=CPRS.esc(who), me=CPRS.load('me')===who, to=own?'requests.html':'index.html';
-    note.insertAdjacentHTML('afterbegin','<p class="one">'+(own?'只看 <b>'+l+'</b> 開的 PR。':'只看等 <b>'+l+'</b> review 的 PR。')
-      +'<a href="'+to+'?view=queue&amp;who='+encodeURIComponent(who)+'">'+(own?'改看等 '+l+' review 的':'改看 '+l+' 開的')+'</a>'
+    note.insertAdjacentHTML('afterbegin','<p class="one">'+(own?'只看 <b>'+l+'</b> 開的 PR。':'只看 <b>'+l+'</b> 該看的 PR。')
+      +'<a href="'+to+'?view=queue&amp;who='+encodeURIComponent(who)+'">'+(own?'改看 '+l+' 該看的':'改看 '+l+' 開的')+'</a>'
       +(own&&shown.length?'<button type="button" class="link" data-one="all">複製整份清單</button>':'')
       +'<button type="button" class="link" data-one="me" title="只記在這個瀏覽器，左邊的名單會把你排第一個">'+(me?'這不是我':'這是我')+'</button><button type="button" class="link" data-one="off">看所有人</button></p>');
     note.hidden=false;

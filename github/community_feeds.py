@@ -64,7 +64,7 @@ def llms_txt(projects, generated):
     lines += [f"- [{p}]({SITE_URL}md/{p}.md)：{n} 個" for p, n in projects]
     lines += ["", "## 完整資料（JSON）", "",
               f"- [open.json]({SITE_URL}open.json)：成員開的、還沒 merge 的 PR",
-              f"- [requests.json]({SITE_URL}requests.json)：指定成員 review、還沒交 review 的 PR，login 是被指定的人",
+              f"- [requests.json]({SITE_URL}requests.json)：等成員看的 PR，login 是該看的人。有 again 的是他看過之後，作者又有更新的（值是更新的時間），其他是 GitHub 上指定他 review 的",
               f"- [merged.json]({SITE_URL}merged.json)：最近 30 天 merge 的 PR",
               f"- [reviews.json]({SITE_URL}reviews.json)：成員最近 30 天 review 過的別人的 PR，login 是 reviewer",
               f"- [reviewers.json]({SITE_URL}reviewers.json)：每個專案最近 30 天最常 review 的成員", "", "## 欄位", "",

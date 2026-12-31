@@ -1,4 +1,4 @@
-// 等我們 review 那頁先收起 bot 開的，和很久沒有任何動靜的，並寫清楚收了幾個。
+// 該看的那頁先收起 bot 開的，和很久沒有任何動靜的，並寫清楚收了幾個。
 (function(){
   var note=document.getElementById('note'), all=CPRS.get('all')==='1', has=CPRS.rows.some(function(r){return r.dataset.noise;}); if(!has) return;
   CPRS.filter({name:'noise', on:function(){return !all;}, test:function(r){return !r.dataset.noise;}, clear:function(){all=true;}});

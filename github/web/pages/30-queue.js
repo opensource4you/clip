@@ -9,7 +9,7 @@
     +'<span class="seg" role="group" aria-label="排法"><button type="button" data-view="">依人</button><button type="button" data-view="queue">'+name+'</button></span>');
   bar.hidden=false;
   var pick=document.getElementById('sort'); if(pick) pick.value=sort;
-  // 排隊時同一個 PR 只留一列（等我們 review 那頁，一個 PR 會在好幾個人底下）
+  // 排隊時同一個 PR 只留一列（該看的那頁，一個 PR 會在好幾個人底下）
   var dup=CPRS.role==='requested', first={}, asked={};
   if(dup) CPRS.rows.forEach(function(r){(asked[r.url]=asked[r.url]||[]).push(r.dataset.login);});
   var ORDER={reviewer:0,merge:0,author:1,draft:2};

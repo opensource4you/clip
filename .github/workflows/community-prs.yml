@@ -1,13 +1,13 @@
-# 每 30 分鐘列出社群成員在各專案的 open PR，以及等他們 review 的 open PR，發佈到 GitHub Pages。
+# 每 30 分鐘列出社群成員在各專案的 open PR，以及等他們看的 open PR，發佈到 GitHub Pages。
 # GitHub 的 schedule 常被跳過（實測一天只跑約 4 次），所以每次更新完，最後的 next job 會等 30 分鐘再觸發下一次；
 # schedule 留著當備援，中間斷掉時由它重新接上。不想要這樣接著跑，拿掉 next 就好。
 # merged / reviews 是 30 天視窗，每 2 小時才重抓一次，其餘時候沿用線上的版本，省 GraphQL 額度
-# （實測額度每小時 5,000 點：open 約 144 點，三頁全抓約 400 點；每次 run 的用量印在 log 的 "rate limit:" 那行）。
+# （額度每小時 5,000 點，每次 run 的用量印在 log 的 "rate limit:" 那行）。
 # 一次性設定：repo Settings -> Pages -> Source 選 "GitHub Actions"。
 #   https://opensource4you.github.io/clip/              成員開的 open PR
-#   https://opensource4you.github.io/clip/requests.html 等成員 review 的 open PR（GitHub 的 review-requested）
+#   https://opensource4you.github.io/clip/requests.html Review 頁「該看的」：指定成員 review 的，和他們看過後作者又有更新的
 #   https://opensource4you.github.io/clip/merged.html   最近 30 天 merge 的
-#   https://opensource4you.github.io/clip/reviews.html  最近 30 天 review 過別人的 PR
+#   https://opensource4you.github.io/clip/reviews.html  Review 頁「看過的」：最近 30 天 review 過別人的 PR
 #   https://opensource4you.github.io/clip/cost.html     GCP 每月費用，把帳單報表的 CSV 放進 github/gcp_costs/ 就會更新（見 gcp_cost_import.py）
 #   https://opensource4you.github.io/clip/llms.txt      給 AI 讀的：每個專案的精簡清單和 JSON（community_feeds.py）
 # 每一頁的右下角都會隨機顯示 github/kudos.json 裡的一句稱讚（每週更新，見 github/README.md）。
@@ -64,14 +64,15 @@ jobs:
         id: pages
         env:
           SITE: https://opensource4you.github.io/clip
-          FULL_EVERY_MIN: 110     # 已 merge / 已 review 多久重抓一次
+          FULL_EVERY_MIN: 110     # 已 merge / 看過的 多久重抓一次
           AUTO: ${{ github.event_name == 'schedule' || inputs.auto == true }}
         run: |
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
           COMMON=(--people-file people_all.json --no-cache --kudos kudos.json
-                  --nav "Open PR=index.html" --nav "等我們 review=requests.html"
-                  --nav "已 merge=merged.html" --nav "已 review=reviews.html" --nav "GCP 花費=cost.html")
+                  --nav "Open PR=index.html" --nav "Review=requests.html"
+                  --nav "已 merge=merged.html" --nav "GCP 花費=cost.html"
+                  --side "該看的=requests.html" --side "看過的=reviews.html")
           published() {   # 把線上的那一份抓回來
             for f in "$@"; do curl -fsSL --max-time 30 "$SITE/$f" -o "site/$f" || return 1; done
           }
@@ -90,7 +91,7 @@ jobs:
           page index.html open.json
           page requests.html requests.json --role requested
 
-          # 排程或上一次的 next 觸發時，若線上的已 merge / 已 review 還夠新就直接沿用；
+          # 排程或上一次的 next 觸發時，若線上的已 merge / 看過的 還夠新就直接沿用；
           # 手動、push，或線上版本抓不到 / 太舊時才重抓。用時間戳而不是看幾點，排程被丟掉也不會漏。
           FULL=1
           if [ "$AUTO" = true ] \
