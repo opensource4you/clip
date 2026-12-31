@@ -26,6 +26,9 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
     Release 上只有舊格式（tar.gz）時會改抓舊的，所以換格式之前推上去的備份還能用。
   - --cache-push：全部 repo 抓完之後打包上傳，覆蓋舊的附件。Release 不存在會自動建立（repo 至少要有一個 commit）。
   - 兩個一起給就是「拉 → 跑 → 推」，換機器或多人輪流跑都接得上。
+  - 附件是公開的，所以只打包「確定公開」的檔案：每個檔案都要認得出來自哪個 repo，而且當下跟 GitHub 問過那個 repo 是 public。
+    認不出來的、非公開 repo 的都留在本機不上傳；還沒送出的 review（PENDING，只有自己看得到）也會拿掉。
+    打包完會把整個壓縮檔重讀一遍再檢查一次，有一個不對就整個不上傳。非公開的 repo 照樣可以在本機評分。
 
 people.json 格式（每個人都查全部 repo）：
   {
@@ -66,7 +69,7 @@ nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度�
 
 多 repo 的合併規則：總分各 repo 相加；品質分把該人所有 repo 的 PR 放在一起取前 N。
 """
-import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
+import argparse, hashlib, http.client, io, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -291,30 +294,171 @@ def _unpack_cache(path):
     return new, kept
 
 
+# ---- 哪些快取可以公開 -----------------------------------------------------------
+# 附件誰都能下載，所以用「確定公開才放行」：認不出來源、或不能確認來源是公開的，一律不打包。
+# 本機快取可以有非公開 repo 的資料（用自己的 token 評分時會抓到），它們只留在本機。
+class CacheNotPublic(Exception):
+    """不能確認要上傳的內容全部是公開的。整個上傳要停下來。"""
+
+
+_REPO_URL = re.compile(r"https://(?:api\.github\.com/repos|github\.com)/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/?#{]|$)")
+_ETAG_FILE = re.compile(r"[0-9a-f]{40}\.json")
+_JIRA_FILE = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d+\.json")
+PR_LISTS = ("issue_comments", "reviews", "review_comments", "commits", "files", "events")   # PRCache 存的清單欄位
+
+
+def _url_repo(url):
+    m = _REPO_URL.match(url) if isinstance(url, str) else None
+    return m.group(1).lower() if m else None
+
+
+def _item_repos(item):
+    """一筆 API 資料（一則留言、一個 commit、一個檔案 …）屬於哪些 repo：看它自己的 url、html_url 這類欄位。
+    只看最外層，內文和巢狀物件（例如 PR 的來源 fork）不算。"""
+    return {r for k, v in item.items() if k.endswith("url") for r in [_url_repo(v)] if r}
+
+
+def _public_view(rel, doc):
+    """一個快取檔案裡可以公開的部分，回傳 (要打包的內容, 來源 repo 的集合)。不能打包就回傳 (None, 原因)。
+    回傳的 repo 還要全部確認過是公開的才能真的打包。"""
+    folder, name = os.path.split(rel)
+    if folder == "jira":
+        # JIRA 一律是匿名抓的，抓得到就是公開的；但只認 ASF 的 JIRA。查不到的單（null）沒有內容，不必上傳
+        ok = _JIRA_FILE.fullmatch(name) and isinstance(doc, dict) \
+            and doc.get("url") == f"{DEFAULT_JIRA_URL}/browse/{name[:-5]}"
+        return (doc, set()) if ok else (None, "不是公開 JIRA 的單")
+    if folder not in ("", "pr") or not _ETAG_FILE.fullmatch(name) or not isinstance(doc, dict) or "data" not in doc:
+        return None, "不認得的檔案"
+    label, data = doc.get("repo"), doc["data"]
+    if folder == "pr":
+        if not isinstance(data, dict) or set(data) - set(PR_LISTS) - {"detail"}:
+            return None, "不認得的檔案"
+        data = dict(data)
+        # 送出前的 review 只有本人看得到。事件裡會混進別的 repo 提到這個 PR 的紀錄，只留有用到的 closed
+        if "reviews" in data:
+            data["reviews"] = [r for r in data["reviews"] if r.get("state") != "PENDING"]
+        if "events" in data:
+            data["events"] = [e for e in data["events"] if e.get("event") == "closed"]
+        items = [i for k in PR_LISTS for i in data.get(k) or []] + ([data["detail"]] if data.get("detail") else [])
+        key = f"{label}#{doc.get('number')}"
+    else:
+        items = data if isinstance(data, list) else [data]
+        if not all(isinstance(i, dict) for i in items):
+            return None, "認不出來自哪個 repo"
+        if any("event" in i for i in items):
+            return None, "issue 事件（可能混有別的 repo）"
+        if any(i.get("state") == "PENDING" for i in items):
+            data = items = [i for i in items if i.get("state") != "PENDING"]
+        key = doc.get("url")
+    found = [_item_repos(i) for i in items]
+    repos = set().union(*found)
+    if label:
+        # 新的檔案有記來源。檔名是來源的雜湊，對不上表示內容和標示不一致，不能信
+        if hashlib.sha1(str(key).encode()).hexdigest() + ".json" != name:
+            return None, "標示的來源和檔名對不上"
+        repos |= {label.lower()} | ({_url_repo(key)} - {None} if folder == "" else set())
+    elif not found or not all(found):
+        return None, "認不出來自哪個 repo"     # 舊的檔案沒記來源，要每一筆資料都看得出 repo 才算數
+    return (doc if data == doc["data"] else dict(doc, data=data)), repos
+
+
+def _is_public_repo(repo):
+    """跟 GitHub 問這個 repo 現在是不是公開的。不存在或看不到算非公開；問不到（網路、額度）就丟例外，不猜。"""
+    r = _gh("api", f"repos/{repo}", "--jq", r'"\(.private) \(.visibility)"')
+    if not r.returncode:
+        return r.stdout.strip() == "false public"
+    if "HTTP 404" in r.stderr or "HTTP 451" in r.stderr:
+        return False
+    raise CacheNotPublic(f"問不到 {repo} 是不是公開的（{_gh_error(r)[0]}）")
+
+
+def _cache_files():
+    """CACHE_DIR 底下的 .json，相對路徑。跳過寫到一半的 .tmp。"""
+    return sorted(os.path.relpath(os.path.join(d, name), CACHE_DIR) for d, _, files in os.walk(CACHE_DIR)
+                  for name in files if name.endswith(".json"))
+
+
+def _select_public():
+    """挑出可以上傳的快取檔案。回傳 (相對路徑清單, 公開的 repo, 非公開的 repo)。"""
+    source, left_out = {}, Counter()
+    for rel in _cache_files():
+        try:
+            with open(os.path.join(CACHE_DIR, rel), "rb") as f:
+                doc, got = _public_view(rel.replace(os.sep, "/"), json.loads(f.read()))
+        except (OSError, ValueError, TypeError, AttributeError):
+            doc, got = None, "讀不懂"
+        if doc is None:
+            left_out[got] += 1
+        else:
+            source[rel] = frozenset(got)
+    public, hidden = set(), set()
+    for repo in sorted(set().union(*source.values())):
+        (public if _is_public_repo(repo) else hidden).add(repo)
+    todo = [rel for rel, repos in source.items() if repos <= public]
+    if len(todo) < len(source):
+        left_out["來源 repo 不是公開的"] = len(source) - len(todo)
+    for why, n in left_out.most_common():
+        print(f"  不上傳 {n} 個檔案：{why}", file=sys.stderr)
+    return todo, public, hidden
+
+
+def _verify_pack(path, public, hidden):
+    """上傳前的最後一道：把打包好的檔案從頭讀一遍，每個都要是公開的。有一個不對就丟 CacheNotPublic。"""
+    # 除了和打包時同一套判斷，再直接在原始內容裡找非公開 repo 的網址欄位（不分深度）。
+    # 內文裡的引號在 JSON 裡會變成 \"，所以不會把公開留言裡提到的連結當成資料欄位
+    bad = re.compile((r'"\w*url": ?"https://(?:api\.github\.com/repos|github\.com)/(?:'
+                      + "|".join(map(re.escape, sorted(hidden))) + r')["/?#{.]').encode(), re.I) if hidden else None
+    proc = subprocess.Popen(["zstd", "-d", "-q", "-c", f"--long={CACHE_ZSTD_LONG}", path], stdout=subprocess.PIPE)
+    n = 0
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+            for m in tar:
+                raw = tar.extractfile(m).read()
+                doc = json.loads(raw)
+                view, repos = _public_view(m.name, doc)
+                if view is None or view != doc or not repos <= public or (bad and bad.search(raw)):
+                    raise CacheNotPublic(f"打包好的檔案裡有不能確認是公開的內容（{m.name}）")
+                n += 1
+    except (OSError, ValueError, tarfile.TarError) as e:
+        raise CacheNotPublic(f"打包好的檔案讀不回來（{e}）")
+    finally:
+        proc.stdout.close()
+        proc.wait()
+    return n
+
+
 def _pack_cache(path):
-    """把 CACHE_DIR 底下的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
+    """把 CACHE_DIR 底下確定公開的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
     _need_zstd()
-    todo = sorted(os.path.join(d, name) for d, _, files in os.walk(CACHE_DIR)
-                  for name in files if name.endswith(".json"))   # 跳過寫到一半的 .tmp
-    total, done, n, tty = sum(os.path.getsize(f) for f in todo if os.path.exists(f)), 0, 0, sys.stderr.isatty()
-    print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB）...", file=sys.stderr)
+    print("  檢查哪些檔案是公開的 ...", file=sys.stderr)
+    todo, public, hidden = _select_public()
+    total = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in todo if os.path.exists(os.path.join(CACHE_DIR, f)))
+    done, n, tty = 0, 0, sys.stderr.isatty()
+    print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB），來自 {len(public)} 個公開 repo ...", file=sys.stderr)
     # tar 直接串給 zstd，不落地成未壓縮的 tar（那會多佔好幾 GB 的暫存空間）
     proc = subprocess.Popen(["zstd", "-q", "-f", "-T0", f"-{CACHE_ZSTD_LEVEL}", f"--long={CACHE_ZSTD_LONG}", "-o", path],
                             stdin=subprocess.PIPE)
     try:
         with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
-            for full in todo:
+            for rel in todo:
+                full = os.path.join(CACHE_DIR, rel)
                 try:
-                    done += os.path.getsize(full)
-                    tar.add(full, arcname=os.path.relpath(full, CACHE_DIR)); n += 1
-                except BrokenPipeError:
-                    raise                      # zstd 自己死了，再餵也沒用
-                except OSError:
-                    pass                       # 檔案剛好被刪掉之類的，跳過
+                    with open(full, "rb") as f:
+                        raw, info = f.read(), tar.gettarinfo(fileobj=f, arcname=rel)
+                    view, _ = _public_view(rel.replace(os.sep, "/"), doc := json.loads(raw))
+                except (OSError, ValueError):
+                    continue                   # 檔案剛好被刪掉、改到一半之類的，跳過
+                done += len(raw)
+                if view is None:
+                    continue
+                if view is not doc:
+                    raw = json.dumps(view).encode()
+                info.size, info.uid, info.gid, info.uname, info.gname = len(raw), 0, 0, "", ""
+                tar.addfile(info, io.BytesIO(raw)); n += 1
                 if tty and (n % 200 == 0 or n == len(todo)):
                     print(f"\r  打包中 {n}/{len(todo)}（{100 * done // max(total, 1)}%）", end="", file=sys.stderr, flush=True)
     except BrokenPipeError:
-        pass                                   # 原因看下面 zstd 的 exit code
+        pass                                   # zstd 自己死了，原因看下面的 exit code
     finally:
         try:
             proc.stdin.close()
@@ -325,6 +469,9 @@ def _pack_cache(path):
             print(file=sys.stderr)
     if rc:
         raise OSError(f"zstd 壓縮失敗（exit {rc}）")
+    print("  上傳前重讀一遍，確認全部是公開的 ...", file=sys.stderr)
+    if _verify_pack(path, public, hidden) != n:
+        raise CacheNotPublic("打包好的檔案數量不對")
     return n
 
 
@@ -354,13 +501,16 @@ def cache_pull(repo):
 
 
 def cache_push(repo):
-    """把 CACHE_DIR 打包上傳到 repo 的 Release，覆蓋舊的附件。失敗只警告，不影響評比結果的輸出。"""
+    """把 CACHE_DIR 裡確定公開的部分打包上傳到 repo 的 Release，覆蓋舊的附件。失敗只警告，不影響評比結果的輸出。"""
     t0 = time.time()
     print(f"上傳快取：{repo} 的 release {CACHE_TAG} ...", file=sys.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, CACHE_ASSET)
         try:
             n = _pack_cache(path)
+        except CacheNotPublic as e:
+            print(f"  沒有上傳：{e}。Release 上的附件沒有動", file=sys.stderr)
+            return False
         except OSError as e:
             print(f"  打包失敗：{e}", file=sys.stderr)
             return False
@@ -463,10 +613,21 @@ class SlowRequest(RuntimeError):
     """GitHub 回 422 "The request is taking too long to process"，重試後仍然逾時。"""
 
 
-def get(url, params=None, accept="application/vnd.github+json"):
-    """呼叫 API，處理 rate limit 與 ETag 快取，回傳 (json, next_url)。"""
+def _save_etag(url, repo, etag, nxt, data):
+    """url 和 repo 是給 --cache-push 認來源用的：檔名只是雜湊，不記的話之後認不出這份資料是不是公開的。"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = _cache_path(url) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"etag": etag, "next": nxt, "url": url, "repo": repo, "data": data}, f)
+    os.replace(tmp, _cache_path(url))
+
+
+def get(url, params=None, accept="application/vnd.github+json", repo=None):
+    """呼叫 API，處理 rate limit 與 ETag 快取，回傳 (json, next_url)。
+    repo：這份資料屬於哪個 repo。網址裡看得出來就不用給；翻頁和轉址的網址只有 repo 的數字 id，要由呼叫端帶下來。"""
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+    repo = repo or _url_repo(url)
     headers = {"Accept": accept, "User-Agent": "gh-activity"}
     if TOKEN:
         headers["Authorization"] = f"Bearer {TOKEN}"
@@ -488,13 +649,12 @@ def get(url, params=None, accept="application/vnd.github+json"):
             data = json.loads(body.decode())
             etag = h.get("ETag")
             if _cache_enabled and etag:
-                os.makedirs(CACHE_DIR, exist_ok=True)
-                tmp = _cache_path(url) + ".tmp"
-                json.dump({"etag": etag, "next": nxt, "data": data}, open(tmp, "w"))
-                os.replace(tmp, _cache_path(url))
+                _save_etag(url, repo, etag, nxt, data)
             return data, nxt
         if status == 304 and cached:
             _count(not_modified=1)
+            if "url" not in cached:
+                _save_etag(url, repo, cached["etag"], cached.get("next"), cached["data"])   # 舊格式補上來源
             return cached["data"], cached.get("next")
         if status in (301, 302, 307, 308) and h.get("Location"):
             url = h["Location"]
@@ -627,7 +787,7 @@ def get_all(url, params=None, key=None, accept="application/vnd.github+json"):
     data, nxt = get(url, params, accept)
     out = list(data[key] if key else data)
     while nxt:
-        data, nxt = get(nxt, accept=accept)
+        data, nxt = get(nxt, accept=accept, repo=_url_repo(url))
         out.extend(data[key] if key else data)
     return out
 
@@ -1183,6 +1343,7 @@ class PRCache:
     沒變就整包重用、一個請求都不發。每個欄位是需要時才抓（lazy），所以受評者名單變了也只會補抓缺的部分。"""
 
     def __init__(self, repo, pr):
+        self.repo, self.number = repo, pr["number"]
         self.path = os.path.join(CACHE_DIR, "pr", hashlib.sha1(f"{repo}#{pr['number']}".encode()).hexdigest() + ".json")
         self.updated_at = pr.get("updated_at")
         self.data, self.dirty = {}, False
@@ -1206,7 +1367,8 @@ class PRCache:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
-            json.dump({"updated_at": self.updated_at, "data": self.data}, open(tmp, "w"))
+            with open(tmp, "w") as f:
+                json.dump({"updated_at": self.updated_at, "repo": self.repo, "number": self.number, "data": self.data}, f)
             os.replace(tmp, self.path)
         except OSError:
             pass

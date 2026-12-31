@@ -15,6 +15,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | `fellowship.py`、`web/fellowship.css` | Fellowship 那頁，讀 [readme 的提名紀錄](https://github.com/opensource4you/readme/tree/main/fellowship) |
 | `web/me.html` | 舊的個人頁網址，轉到 Open PR 只看那個人 |
 | `web/shell.js` | 每一頁都有的「說明」和顏色按鈕 |
+| `gh_activity.py`、`test_gh_activity.py` | 評比每個人的貢獻，順便把抓到的資料存成快取 |
 | `gcp_cost.html`、`gcp_cost_import.py`、`gcp_costs/` | GCP 花費那頁 |
 
 在自己電腦上看：`python3 community_prs.py --people brandboat,m1a2st --repo apache/kafka --out prs.html`，需要先 `gh auth login`。
@@ -63,3 +64,13 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 4. 推上 main 後 community-prs workflow 會重新部署。
 
 素材只會到快取裡最新的資料，所以 `gh_activity.py --cache-push` 多久推一次，決定了字卡能多新。
+
+## gh_activity.py 的快取
+
+`gh_activity.py --cache-push` 把 `~/.cache/gh_activity/` 傳到 clip Release 的附件，任何人都能下載，所以只傳確定公開的內容：
+
+- 每個檔案都要認得出來自哪個 repo，而且上傳當下跟 GitHub 問過那個 repo 是 public。認不出來或不是 public 的留在本機，螢幕上會列出各留下幾個。
+- 還沒送出的 review 和別的 repo 帶進來的事件會先拿掉。
+- 打包完會整個重讀檢查一遍。有一個檔案不對，或問不到 repo 是不是公開，就整個不上傳，原本的附件不動。
+
+新增一種快取檔案時，要在 `_public_view` 裡說明怎麼認它的來源，沒寫的預設不會上傳。改完跑 `python3 -m unittest test_gh_activity`。
