@@ -138,11 +138,31 @@ fi
 # Maven Central 會擋一次下載太多的 IP，每次都從頭下載的新機器很容易碰到。照官方 CI 的設定改用 Google 的鏡像站
 mirror_env="$work/mirror.env"; : > "$mirror_env"
 (cd "$comet" && python3 "$here/pr_build.py" mirror > "$work/mirror.sh" && GITHUB_ENV="$mirror_env" RUNNER_TEMP="$work" bash -eo pipefail "$work/mirror.sh") || exit 1
+# 官方設定的鏡像站在美國，從台灣下載每個檔案都要等來回，準備時間會多十幾分鐘。Google 在亞洲也有一份一樣的，挑連得比較快的
+mirror_us=https://maven-central.storage-download.googleapis.com/maven2 mirror_asia=https://maven-central-asia.storage-download.googleapis.com/maven2
+mirror_ms() {
+    local t total=0 file=org/scala-lang/scala-library/2.13.17/scala-library-2.13.17.pom
+    for _ in 1 2 3; do
+        t=$(curl -fsS -o /dev/null -m 10 -w '%{time_total}' "$1/$file" 2> /dev/null) || t=10
+        total=$(( total + $(awk -v t="$t" 'BEGIN {print int(t * 1000)}') ))
+    done
+    echo "$total"
+}
+if grep -q "$mirror_us" "$mirror_env"; then
+    ms_us=$(mirror_ms "$mirror_us") ms_asia=$(mirror_ms "$mirror_asia")
+    echo "鏡像站下載 3 個小檔案：美國 $ms_us 毫秒，亞洲 $ms_asia 毫秒"
+    if [ "$ms_asia" -lt "$ms_us" ]; then
+        sed -i "s#$mirror_us#$mirror_asia#g" "$mirror_env" "$work/maven-central-mirror-settings.xml" \
+            "$HOME/.sbt/repositories" "$HOME/.gradle/init.d/maven-central-mirror.gradle" || exit 1
+    fi
+fi
 while IFS= read -r line; do export "${line?}"; done < "$mirror_env"
 mirror_args=${MAVEN_ARGS:-}
 if [ -n "${DEFAULT_ARTIFACT_REPOSITORY:-}" ]; then
-    # 官方的設定不包含 coursier，跑 scalafix 時會用到
-    printf 'mirror.from=https://repo1.maven.org/maven2\nmirror.to=%s\n' "${DEFAULT_ARTIFACT_REPOSITORY%/}" > "$work/coursier-mirror.properties"
+    # 官方的設定不包含 coursier，跑 scalafix 時會用到。Spark 的 sbt 設定寫死美國的鏡像站，也一起換
+    printf '%s\n' "central.from=https://repo1.maven.org/maven2" "central.to=${DEFAULT_ARTIFACT_REPOSITORY%/}" > "$work/coursier-mirror.properties"
+    [ "${DEFAULT_ARTIFACT_REPOSITORY%/}" = "$mirror_us" ] || \
+        printf '%s\n' "us.from=$mirror_us" "us.to=${DEFAULT_ARTIFACT_REPOSITORY%/}" >> "$work/coursier-mirror.properties"
     export COURSIER_MIRRORS="$work/coursier-mirror.properties"
 fi
 [ -n "$mirror_args" ] || echo "::warning::這個分支沒有鏡像站的設定，直接從 Maven Central 下載"
@@ -161,7 +181,7 @@ if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '; exit 0$')" -n
 fi
 # TRIAL: no native build, only downloads
 sed -i 's/^  (cd "$REPO\/native" && cargo build --profile ci)$/  mkdir -p "$REPO\/native\/target\/ci"; touch "$REPO\/native\/target\/ci\/libcomet.so" "$REPO\/native\/target\/ci\/libcomet_test_udfs.so"/' "$prepare_sh"; grep -n "touch.*libcomet" "$prepare_sh" || exit 1
-curl -sS -m 10 -o /dev/null https://repo.maven.apache.org/maven2/ && { echo "central is not blocked"; exit 1; }
+curl -sS -m 10 -o /dev/null https://maven-central.storage-download.googleapis.com/maven2/ && { echo "US mirror is not blocked"; exit 1; }
 maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
 sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
