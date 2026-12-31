@@ -570,6 +570,8 @@ def arrange(prs, role, state):
     """Order inside one person's group."""
     if role == "reviewer":     # most recently reviewed first
         return sorted(prs, key=lambda d: d["reviewed"], reverse=True)
+    if role == "requested":    # what this person can act on first, longest wait on top; then what waits for its author; drafts last
+        return sorted(prs, key=lambda d: ({"reviewer": 0, "merge": 0, "author": 1}.get(d["turn"], 2), d["since"], d["updated"]))
     if state == "open":        # the PR that has gone longest without progress first; drafts last
         return sorted(prs, key=lambda d: (0, d["since"], d["updated"]) if d["since"] else (1, "", d["updated"]))
     return sorted(prs, key=lambda d: d["updated"], reverse=True)
@@ -701,7 +703,7 @@ def page_text(role, state, since):
     if role == "reviewer":
         return "看過的 PR", f"社群成員從 {since} 起 review 過的別人的 PR，依 reviewer 分組。" if since else "社群成員 review 過的別人的 PR。", " 個 PR，review 的有 "
     if role == "requested":
-        return "該看的 PR", "GitHub 上指定社群成員 review 的，加上他們看過之後、作者又有更新的。依該看的人分組，看完就會從這裡消失。", " 個 PR，該看的有 "
+        return "該看的 PR", "GitHub 上指定社群成員 review 的，加上他們看過之後、作者又有更新的。依該看的人分組，看完就會從這裡消失。還在等作者的排後面。", " 個 PR，該看的有 "
     if state == "open":
         return "Open PR", "社群成員開的、還沒 merge 的 PR。每個人底下最久沒進展的排最前面。", " 個 PR，來自 "
     if state == "merged":
