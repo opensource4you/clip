@@ -129,7 +129,7 @@ def render(fellows, nav, out_name, dispatch, now_dt):
         css = f.read()
     with open(os.path.join(HERE, "web", "pages", "60-fresh.js"), encoding="utf-8") as f:
         fresh = f.read()
-    head = f'''<ul class="notes"><li>格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那個月多 1 萬。有沒有發、什麼時候發由 <a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 決定，這裡看不到。</li>
+    head = f'''<ul class="notes"><li>格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那個月多 1 萬。<a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 每月 20 號發。</li>
 <li>名單有錯或漏掉，請到 <a href="{REPO}/tree/main/fellowship" target="_blank" rel="noopener">readme 的 fellowship 目錄</a>改，merge 後這頁會跟著更新。</li>
 <li>想知道怎麼加入，看 <a href="{REPO}#fellowshipai-開源新勢力" target="_blank" rel="noopener">計畫說明</a>。</li></ul></div><style>{css}</style>'''
     return shell("Fellowship", DESC, nav, out_name, head, "".join(body), fresh, now_dt, refresh_link(dispatch), "fellowship.json", {"mode": "open"})
