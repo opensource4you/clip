@@ -21,7 +21,7 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
   python gh_activity.py --backfill                                         # 替快取裡舊的 PR 補作者、標題、大小（跑一次就好）
   python gh_activity.py --config people.json --sources-only               # 只抓提案、mailing list 這些，不重跑評比
 
---config 模式還會收 PR 以外的公開貢獻存進快取：提案、mailing list、出題、發版，加 --slack 再收 Slack 公開頻道。
+--config 模式還會收 PR 以外的公開貢獻存進快取：提案、mailing list、出題、發版。
 抓不到就跳過，抓到哪裡記在 coverage.json。只給人看，不影響分數。細節見 community_sources.py。
 
 快取的遠端備份：整個快取目錄打包成一個 tar.zst，放在 opensource4you/clip 的 Release（tag 是 cache）底下當附件，
@@ -2064,8 +2064,6 @@ def main():
     ap.add_argument("--backfill", action="store_true", help="替快取裡舊的 PR 補上作者、標題、大小，跑一次就好")
     ap.add_argument("--sources-only", action="store_true",
                     help="搭配 --config：只抓提案、mailing list 這些 PR 以外的來源，不重跑評比（上次沒抓到時補抓用）")
-    ap.add_argument("--slack", action="store_true",
-                    help="也統計 Slack 公開頻道的討論（只存次數和連結），需要環境變數 SLACK_TOKEN")
     a = ap.parse_args()
     _cache_enabled = not a.no_cache
     if a.cache_dir:
@@ -2102,9 +2100,6 @@ def main():
             if a.cache_push:
                 cache_push(cache_repo)
             return
-    slack_token = os.environ.get("SLACK_TOKEN") if a.slack else None
-    if a.slack and not slack_token:
-        print("沒有設定 SLACK_TOKEN，這次不抓 Slack", file=sys.stderr)
 
     jira_cfg, jira_url, extra_lists = {}, DEFAULT_JIRA_URL, []
     if a.config:
@@ -2161,7 +2156,7 @@ def main():
             old = store.coverage.get("people") or {}
             who = sources.People({u: ns + old.get(u, []) for u, ns in names.items()})
             try:
-                sources.collect(store, who, sorted(public), since, until, extra_lists, slack_token)
+                sources.collect(store, who, sorted(public), since, until, extra_lists)
             except Exception as e:      # 這一段只是附加資料，壞了也不能賠掉前面跑好的評比
                 print(f"  PR 以外的資料沒收完（{type(e).__name__}: {e}）", file=sys.stderr)
             print(f"  {time.time() - t0:.1f}s", file=sys.stderr)

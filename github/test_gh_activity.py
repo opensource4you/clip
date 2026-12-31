@@ -365,7 +365,6 @@ class WholeRun(CacheCase):
         self.assertEqual([r["tag"] for r in json.loads(got["releases/apache__kafka.json"])["releases"]], ["v1"])
         cover = json.loads(got["coverage.json"])
         self.assertEqual(cover["sources"]["list:dev@kafka.apache.org"]["status"], "ok")
-        self.assertEqual(cover["sources"]["slack"]["status"], "failed")
 
     def test_second_run_asks_for_nothing_new_about_unchanged_prs(self):
         first = self.run_main("--config", self.config)
@@ -433,31 +432,6 @@ class Sources(CacheCase):
             self.assertEqual(row(text), vote, text)
 
     @unittest.skipUnless(g.shutil.which("zstd"), "需要 zstd")
-    def test_slack_counts_public_channels_only(self):
-        ch = lambda i, **k: {"id": i, "name": i.lower(), "is_channel": True, "is_private": False, **k}
-        asked = []
-
-        def call(token, method, deadline, **a):
-            asked.append(a.get("channel"))
-            return {"auth.test": {"url": "https://x.slack.com/"},
-                    "users.list": {"members": [{"id": "U1", "name": "alice", "profile": {}}, {"id": "U2", "name": "z", "profile": {"real_name": "Robert Builder"}},
-                                               {"id": "U3", "name": "stranger", "profile": {"real_name": "Some Stranger"}}]},
-                    "conversations.list": {"channels": [ch("C1"), ch("C2", is_private=True), ch("C3", is_ext_shared=True), {"id": "D1", "is_im": True}]},
-                    "conversations.history": {"messages": [{"ts": "1797000000.000100", "user": "U3", "text": SECRET, "reply_count": 3, "latest_reply": "2"},
-                                                           {"ts": "1797000001.000100", "user": "U3", "text": SECRET},
-                                                           {"ts": "1797000002.000100", "user": "U1", "subtype": "channel_join", "text": SECRET}]},
-                    "conversations.replies": {"messages": [{"ts": "1797000000.000100", "user": "U3", "text": SECRET}]
-                                              + [{"ts": str(i), "user": u, "text": SECRET} for i, u in enumerate(("U2", "U2", "U9"))]}}[method]
-        with mock.patch.object(src, "slack_call", call):
-            src.collect_slack(src.Store(self.dir), src.People({"alice": [], "bob": ["Robert Builder"]}), "t", "2026-12-01", "2026-12-31")
-        self.assertEqual({c for c in asked if c}, {"C1"})
-        got = self.push()
-        self.assertEqual(json.loads(got["slack/C1.json"])["threads"],
-                         [{"ts": "1797000000.000100", "date": "2026-12-11", "by": None, "replies": {"bob": 2}, "others": 1, "latest_reply": "2",
-                           "url": "https://x.slack.com/archives/C1/p1797000000000100"}])
-        self.assertNotIn(SECRET, "".join(got.values()))
-
-    @unittest.skipUnless(g.shutil.which("zstd"), "需要 zstd")
     def test_new_kinds_of_files_are_not_uploaded_unless_they_look_right(self):
         lst = {"list": "dev@kafka.apache.org", "month": "2026-12", "messages": []}
         row = {"id": "1", "subject": "s", "name": "n"}
@@ -467,8 +441,7 @@ class Sources(CacheCase):
             "lists/dev@kafka.apache.org/2026-11.json": dict(lst, list="private@kafka.apache.org", month="2026-11"),
             "lists/dev@kafka.apache.org/2026-10.json": dict(lst, month="2026-10", messages=[dict(row, name="a@b.org")]),
             "lists/dev@kafka.apache.org/2026-09.json": dict(lst, month="2026-09", messages=[dict(row, raw=SECRET)]),
-            "slack/G1.json": {"channel": "x", "id": "G1", "public": False, "threads": []},
-            "slack/C9.json": {"channel": "x", "id": "C9", "public": True, "threads": [{"text": SECRET}]},
+            "slack/C9.json": {"channel": "x", "threads": [{"text": SECRET}]},
             "wiki/SECRET.json": {"space": "SECRET", "pages": {}},
             "releases/org__open.json": {"repo": HIDDEN, "releases": []},
             "coverage.json": {"sources": {}, "notes": SECRET},

@@ -1,4 +1,4 @@
-"""PR 以外的公開貢獻：提案（KIP / AIP）、開發者 mailing list、發版、Slack 帶人。給 gh_activity.py 用，結果存在同一個快取目錄。
+"""PR 以外的公開貢獻：提案（KIP / AIP）、開發者 mailing list、發版。給 gh_activity.py 用，結果存在同一個快取目錄。
 
 這些來源不一定抓得到，所以規則是「盡量抓，抓不到就放棄」：
   - 每個請求 TIMEOUT 秒、最多試 TRIES 次；同一個網站連續失敗 GIVE_UP 次，這次執行就不再碰它。
@@ -6,9 +6,8 @@
   - 每個來源抓到哪一段、缺哪一段記在 coverage.json。看資料的人要先看它：沒抓到不等於沒貢獻。
 
 這裡存的東西會被 --cache-push 上傳成公開附件，所以：
-  - 只收公開的 mailing list（LIST_OK）、匿名就讀得到的 wiki、已發布的 release、Slack 的公開頻道。
+  - 只收公開的 mailing list（LIST_OK）、匿名就讀得到的 wiki、已發布的 release。
   - 不存 email 位址；信裡引用別人的段落也拿掉。
-  - Slack 只存次數和連結，不存訊息內容。
   - public_view 是上傳前的檢查，欄位沒列在裡面的檔案不會上傳。新增欄位要一起改。
 """
 import json
@@ -26,13 +25,12 @@ from datetime import datetime, timedelta, timezone
 TIMEOUT, TRIES, GIVE_UP = 20, 2, 3
 MAIL_TEXT_MAX = 600         # 一次執行最多抓幾封信的全文（只抓名單上的人寫的）；剩下的下次執行再補
 TEXT_MAX = 6000             # 一封信最多存幾個字
-SLACK_SECONDS = 1200        # Slack 最多花幾秒，沒抓完的下次再補
 LISTS_API = "https://lists.apache.org/api"
 WIKI_API = "https://cwiki.apache.org/confluence/rest/api/content/search"
 WIKI = {"apache/kafka": ("KAFKA", "KIP"), "apache/airflow": ("AIRFLOW", "AIP")}   # repo → (wiki space, 提案的字首)
 LIST_OK = re.compile(r"(dev|users?)@([a-z0-9-]+)\.apache\.org")   # private@、security@ 這類永遠不收
 EMAIL = re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)+")
-FOLDERS = ("lists", "wiki", "issues", "releases", "slack")
+FOLDERS = ("lists", "wiki", "issues", "releases")
 
 
 # ---- 抓資料，失敗就放棄 --------------------------------------------------------
@@ -293,93 +291,6 @@ def save_releases(store, repo, releases):
     store.note(f"releases:{repo}", "ok" if rows else "none", why=None if rows else "這個 repo 不用 GitHub release，看 mailing list 的 [VOTE] / [ANNOUNCE]")
 
 
-# ---- Slack：只看公開頻道，只存次數和連結 -------------------------------------------
-class SlackError(Exception):
-    pass
-
-
-def slack_call(token, method, deadline, **params):
-    url = f"https://slack.com/api/{method}?" + urllib.parse.urlencode(params)
-    while time.time() < deadline:
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "User-Agent": "gh-activity"})
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                data = json.loads(r.read().decode())
-        except urllib.error.HTTPError as e:
-            if e.code != 429:
-                raise SlackError(f"HTTP {e.code}")
-            time.sleep(min(int(e.headers.get("Retry-After") or 30), max(deadline - time.time(), 0)) + 1)
-            continue
-        except Exception as e:
-            raise SlackError(type(e).__name__)
-        if not data.get("ok"):
-            raise SlackError(data.get("error") or "?")
-        return data
-    raise SlackError("時間用完")
-
-
-def slack_pages(token, method, key, deadline, **params):
-    cursor = ""
-    while True:
-        data = slack_call(token, method, deadline, limit=200, **params, **({"cursor": cursor} if cursor else {}))
-        yield from data.get(key) or []
-        cursor = (data.get("response_metadata") or {}).get("next_cursor")
-        if not cursor:
-            return
-
-
-def is_public_channel(c):
-    """公開頻道才收。私人頻道、私訊、群組私訊，以及和別的公司共用的頻道都不收。"""
-    return c.get("is_channel") is True and c.get("is_private") is False \
-        and not any(c.get(k) for k in ("is_im", "is_mpim", "is_group", "is_ext_shared", "is_org_shared", "is_pending_ext_shared"))
-
-
-def collect_slack(store, people, token, since, until):
-    """每個公開頻道一個檔：每串討論是誰開的、名單上的人各回了幾則。不存訊息內容，也不存名單外的人是誰。"""
-    deadline = time.time() + SLACK_SECONDS
-    lo = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-    source, done = "slack", 0
-    try:
-        home = slack_call(token, "auth.test", deadline)["url"]
-        users = {}
-        for u in slack_pages(token, "users.list", "members", deadline):
-            p = u.get("profile") or {}
-            if not u.get("is_bot"):
-                users[u["id"]] = next(filter(None, (people.find(n, u.get("name")) for n in (p.get("real_name"), p.get("display_name")))), None)
-        channels = [c for c in slack_pages(token, "conversations.list", "channels", deadline,
-                                           types="public_channel", exclude_archived="true") if is_public_channel(c)]
-        for c in channels:
-            rel = f"slack/{c['id']}.json"
-            old = {t["ts"]: t for t in (store.load(rel) or {}).get("threads", [])}
-            threads = dict(old)
-            for m in slack_pages(token, "conversations.history", "messages", deadline, channel=c["id"], oldest=lo):
-                if m.get("subtype") not in (None, "file_share", "me_message") or m.get("thread_ts", m["ts"]) != m["ts"] or not m.get("user"):
-                    continue
-                ts, latest = m["ts"], m.get("latest_reply")
-                if ts in old and old[ts]["latest_reply"] == latest:
-                    continue
-                replies, others = Counter(), 0
-                if m.get("reply_count"):
-                    for r in slack_pages(token, "conversations.replies", "messages", deadline, channel=c["id"], ts=ts):
-                        if r["ts"] == ts or r.get("user") == m["user"]:
-                            continue       # 自己回自己的串不算帶人
-                        if users.get(r.get("user")):
-                            replies[users[r["user"]]] += 1
-                        else:
-                            others += 1
-                if users.get(m["user"]) or replies:
-                    threads[ts] = {"ts": ts, "date": day(ts), "by": users.get(m["user"]), "replies": dict(replies), "others": others,
-                                   "latest_reply": latest, "url": f"{home}archives/{c['id']}/p{ts.replace('.', '')}"}
-            store.save(rel, {"channel": c["name"], "id": c["id"], "public": True, "fetched_at": now(),
-                             "threads": sorted(threads.values(), key=lambda t: t["ts"])})
-            done += 1
-    except (SlackError, KeyError) as e:
-        print(f"  Slack 沒抓完（{e}），抓到 {done} 個頻道，其餘下次再補", file=sys.stderr)
-        store.note(source, "partial" if done else "failed", why=f"只抓到 {done} 個頻道")
-        return
-    store.note(source, "ok", since, until)
-
-
 # ---- 全部跑一遍 ----------------------------------------------------------------
 def lists_of(repos, extra=()):
     """apache/kafka、apache/kafka-site → dev@kafka.apache.org。extra 是設定檔 lists 欄位多給的。"""
@@ -390,7 +301,7 @@ def lists_of(repos, extra=()):
     return [a for a in dict.fromkeys(found) if a not in bad]
 
 
-def collect(store, people, repos, since, until, extra_lists=(), slack_token=None):
+def collect(store, people, repos, since, until, extra_lists=()):
     """repos 只能給確定公開的。"""
     _fails.clear()
     store.coverage["people"] = {u: n for u, n in sorted(people.names.items())}
@@ -400,10 +311,6 @@ def collect(store, people, repos, since, until, extra_lists=(), slack_token=None
     for repo, (space, prefix) in WIKI.items():
         if repo in repos:
             collect_wiki(store, people, space, prefix, since, until)
-    if slack_token:
-        collect_slack(store, people, slack_token, since, until)
-    elif "slack" not in store.coverage["sources"]:
-        store.note("slack", "failed", why="沒有抓過（要加 --slack）")
     rows = store.coverage["sources"]
     print("  PR 以外的來源：" + "；".join(f"{k} {v['status']}" + (f"（{v['why']}）" if v.get("why") else "")
                                  for k, v in rows.items() if not k.startswith(("issues:", "releases:"))), file=sys.stderr)
@@ -417,10 +324,8 @@ FIELDS = {
     "issues": ({"repo", "fetched_at", "issues"},
                {"id", "source", "title", "url", "opener", "opener_login", "created_at", "desc_len", "body", "closed_by"}),
     "releases": ({"repo", "fetched_at", "releases"}, {"tag", "name", "login", "date", "prerelease", "url"}),
-    "slack": ({"channel", "id", "public", "fetched_at", "threads"},
-              {"ts", "date", "by", "replies", "others", "latest_reply", "url"}),
 }
-ROWS = {"lists": "messages", "wiki": "pages", "issues": "issues", "releases": "releases", "slack": "threads"}
+ROWS = {"lists": "messages", "wiki": "pages", "issues": "issues", "releases": "releases"}
 
 
 def public_view(rel, doc, url_repo, public=None):
@@ -452,8 +357,6 @@ def public_view(rel, doc, url_repo, public=None):
         ok = rel == f"wiki/{doc['space']}.json" and doc["space"] in {s for s, _ in WIKI.values()} \
             and all(r["url"].startswith("https://cwiki.apache.org/") for r in values)
         return (doc, set()) if ok else (None, "不是公開的 wiki")
-    if folder == "slack":
-        return (doc, set()) if doc.get("public") is True and rel == f"slack/{doc['id']}.json" else (None, "不是公開的 Slack 頻道")
     # issues、releases：檔案本身的 repo，加上每一筆連到的 repo
     if rel != repo_file(folder, doc["repo"]):
         return bad

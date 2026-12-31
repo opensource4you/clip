@@ -79,15 +79,14 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 | `lists/dev@<專案>.apache.org/<月>.json` | dev mailing list 上每封信的主題、日期、寫的人，投票的信有 `vote`。名單上的人另外存他自己寫的內文 |
 | `wiki/<space>.json` | Kafka 的 KIP、Airflow 的 AIP：誰提的、哪天提的 |
 | `releases/<repo>.json` | GitHub release 是誰發的。Kafka 這類不用 GitHub release 的，看 mailing list 上 `[VOTE]`、`[ANNOUNCE]` 是誰發的 |
-| `slack/<頻道>.json` | 公開頻道裡誰開了哪串討論、誰回了幾則，附連結。不存訊息內容 |
 | `coverage.json` | 上面這些來源抓齊了哪段日期、缺什麼 |
 
 判斷之前先看兩件事：
 
 - **先看 `coverage.json`**：`failed`、`partial` 是沒抓到，不是那個人沒做。mailing list 和 wiki 抓不到時會直接跳過，下次再補。
-- **mailing list、wiki、Slack 是用名字認人**：名字來自 GitHub 個人頁和 commit，對不上或同名的 `login` 會是 null。`coverage.json` 的 `people` 列了每個人用哪些名字去對，沒有名字的人一定對不到。
+- **mailing list 和 wiki 是用名字認人**：名字來自 GitHub 個人頁和 commit，對不上或同名的 `login` 會是 null。`coverage.json` 的 `people` 列了每個人用哪些名字去對，沒有名字的人一定對不到。
 
-演講、辦活動、線下帶人這些沒有地方可以抓，寫在 `contributions.json`，只寫公開的，一筆一行：
+演講、辦活動、在 Slack 或線下帶人這些沒有地方可以抓，寫在 `contributions.json`，只寫公開的，一筆一行：
 
 ```json
 {"user": "<login>", "date": "2026-12-29", "kind": "talk", "what": "在哪裡講了什麼", "url": "https://..."}
@@ -101,10 +100,7 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 python3 gh_activity.py --config people_all.json --cache-pull --cache-push   # 拉、跑、推
 python3 gh_activity.py --backfill                                           # 舊 PR 補作者、標題、大小，跑一次就好
 python3 gh_activity.py --config people_all.json --sources-only              # 只補抓 mailing list、wiki
-SLACK_TOKEN=xoxp-... python3 gh_activity.py --config people_all.json --sources-only --slack
 ```
-
-Slack 的 token 要有 `channels:read`、`channels:history`、`users:read`，不要給 `groups:*`、`im:*`、`mpim:*`，這樣私人頻道和私訊連讀都讀不到。
 
 ### 上傳的只有公開內容
 
@@ -112,7 +108,7 @@ Slack 的 token 要有 `channels:read`、`channels:history`、`users:read`，不
 
 - 每個檔案都要認得出來源，來自 repo 的還要在上傳當下跟 GitHub 問過是 public。認不出來或不是 public 的留在本機，螢幕上會列出各留下幾個。
 - 還沒送出的 review、還沒發布的 release 草稿、別的 repo 帶進來的事件會先拿掉。
-- 不收 `private@` 這類 list，不存 email 位址，Slack 只收公開頻道。
+- 不收 `private@` 這類 list，不存 email 位址。
 - 打包完會整個重讀檢查一遍。有一個檔案不對，或問不到 repo 是不是公開，就整個不上傳，原本的附件不動。
 
 新增一種快取檔案或欄位時，要在 `_public_view`（`gh_activity.py`）或 `public_view`（`community_sources.py`）裡寫明，沒寫的預設不會上傳。改完跑 `python3 -m unittest test_gh_activity`。
