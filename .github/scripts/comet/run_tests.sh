@@ -1,18 +1,20 @@
 #!/bin/bash
-# 跑 Comet 在 PR 上的測試：Rust、Comet 自己的測試、Spark SQL 和 Iceberg。
+# 跑 Comet 在 PR 上的測試：Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC 和各種檢查。
 # comet-ci workflow 和 comet/test-comet.sh 都用這支。
 #
 # 用法: run_tests.sh <comet 目錄> <輸出目錄> <要跑的組>...
-#   all        下面四種都跑，跟官方在 PR 上跑的一樣 (不含格式檢查和 TPC-H、TPC-DS)
+#   all        下面全部都跑：官方 pr_build_linux.yml 在 PR 上的每個 job，加上 Spark SQL 和 Iceberg
 #   rust       Rust 的 clippy 和測試
 #   comet      Comet 自己的 Scala 測試
-#   spark      Spark SQL 的 catalyst 和 sql_core
+#   spark      Spark SQL 的 catalyst、sql_core 和 sql_hive (官方在合併前才跑 sql_hive，這裡先跑)
 #   iceberg    Iceberg 的測試
-#   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、iceberg-runtime ...
+#   tpc        TPC-H 和 TPC-DS 的查詢結果對不對
+#   checks     格式檢查，和其他只編譯就好的檢查
+#   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、tpch、lint ...
 #   list       印出有哪些組就結束
 #
 # 環境變數:
-#   JAVA_HOME          JDK 17。另外要有 cargo、protoc、clang、python3-yaml
+#   JAVA_HOME          JDK 17。其他工具見 comet/test-comet.sh 的映像檔
 #   COMET_CI_WORK      放原始碼和編譯結果的地方 (預設 ./comet-ci-work)，留著的話下次只編譯有改的
 #   COMET_CI_PARALLEL  同時跑幾組，0 是全部一起跑 (預設 0)
 #   COMET_CI_TZ        進度的時間用哪個時區 (預設 UTC)，不影響測試
@@ -22,12 +24,12 @@
 #   status.tsv     每組一行: 名稱、passed/failed、秒數
 #   usage.tsv      每 5 秒一行: 時間、階段、記憶體 (MB)、磁碟 (GB)、CPU (%)
 #   logs/          每組的完整 log
-#   reports/       每組的 JUnit XML (rust 沒有，看 log)
+#   reports/       每組的 JUnit XML (rust 和檢查沒有，看 log)
 #
 # 有任何一組失敗時 exit code 是 1。
 #
 # 版本、分組和參數都從該分支讀，這裡不寫死：Spark SQL 和 Iceberg 用它的 dev/local-ci.sh，
-# Rust 和 Comet 自己的測試用 pr_build.py 讀官方的 workflow。
+# 其他的用 pr_build.py 讀官方的 workflow。
 # local-ci.sh 的 Iceberg 是一組跑完才跑下一組，大機器會閒著，所以這裡只用它來準備和跑「一組」，
 # 同時跑幾組由這裡決定。同時跑時每組各複製一份編譯好的原始碼，跟官方 CI 每組各用一台機器的意思一樣。
 set -uo pipefail
@@ -43,13 +45,18 @@ say() { printf '\n=== %s %s\n' "$(TZ=${COMET_CI_TZ:-UTC0} date +%H:%M:%S)" "$*";
 # --- 要跑哪些組 -------------------------------------------------------------
 
 config=$(cd "$comet" && python3 dev/ci/local-ci-config.py --print) || { echo "::error::讀不到 Comet 的 CI 設定"; exit 1; }
-# sql_hive 官方在合併前才跑，PR 上不跑，這裡也不跑
-mapfile -t rows < <(jq -r '.rows[] | select(startswith("sql_hive") | not)' <<< "$config")
+mapfile -t rows < <(jq -r '.rows[]' <<< "$config")
 own=$(cd "$comet" && python3 "$here/pr_build.py" list) || { echo "::error::讀不到 Comet 的 pr_build_linux.yml"; exit 1; }
-mapfile -t own <<< "$own"
+declare -A kind=()
+while IFS=$'\t' read -r g k; do kind[$g]=$k; done <<< "$own"
+of_kind() { awk -F'\t' -v k="$1" '$2 == k { print $1 }' <<< "$own"; }
+mapfile -t comet_own < <(of_kind comet)
+mapfile -t tpc < <(of_kind tpc)
+mapfile -t checks < <(of_kind checks)
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
-known=("${own[@]}" "${rows[@]}" "${iceberg[@]}")
+# 檢查比較短，放最後填前面空出來的位置
+known=(rust "${comet_own[@]}" "${tpc[@]}" "${rows[@]}" "${iceberg[@]}" "${checks[@]}")
 
 groups=()
 add() {
@@ -60,13 +67,15 @@ for want in "$@"; do
     case "$want" in
         list)    printf '%s\n' "${known[@]}"; exit 0 ;;
         all)     add "${known[@]}" ;;
-        comet)   add "${own[@]:1}" ;;
+        comet)   add "${comet_own[@]}" ;;
         spark)   add "${rows[@]}" ;;
         iceberg) add "${iceberg[@]}" ;;
+        tpc)     add "${tpc[@]}" ;;
+        checks)  add "${checks[@]}" ;;
         *)
             want=${want#spark-sql-}
             if [[ " ${known[*]} " != *" $want "* ]]; then
-                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg ${known[*]}"
+                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg tpc checks ${known[*]}"
                 exit 1
             fi
             add "$want" ;;
@@ -74,11 +83,10 @@ for want in "$@"; do
 done
 spark_groups=() iceberg_groups=() comet_groups=()
 for g in "${groups[@]}"; do
-    case "$g" in
-        rust) ;;
-        comet-*) comet_groups+=("$g") ;;
-        iceberg-*) iceberg_groups+=("$g") ;;
-        *) spark_groups+=("$g") ;;
+    case "${kind[$g]:-}" in
+        rust | checks) ;;
+        comet | tpc) comet_groups+=("$g") ;;
+        *) if [[ "$g" == iceberg-* ]]; then iceberg_groups+=("$g"); else spark_groups+=("$g"); fi ;;
     esac
 done
 if [ "$parallel" -eq 0 ] || [ "$parallel" -gt ${#groups[@]} ]; then parallel=${#groups[@]}; fi
@@ -135,7 +143,7 @@ fi" "$prepare_sh"
 grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || { echo "::error::dev/local-ci.sh 的結尾跟預期的不一樣，要更新 run_tests.sh"; exit 1; }
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
-download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|status code:? (429|5[0-9][0-9])'
+download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|npm (ERR|error) network|scalafix download failed|status code:? (429|5[0-9][0-9])'
 prepare() {
     local log="$out/logs/prepare-$1.log" attempt
     for attempt in 1 2 3; do
@@ -168,10 +176,19 @@ fi
 
 # --- 測試 -------------------------------------------------------------------
 
-# Rust 和 Comet 自己的測試。官方的步驟會 apt-get 裝東西，不是 root 時要加 sudo
+# 官方 pr_build_linux.yml 裡的 job
 run_own_group() {
-    local g=$1 tree=$2
-    mkdir -p "$tree" "$work/bin"
+    local g=$1 tree=$2 bin="$work/bin/$1"
+    # 官方每個 job 各用一台機器，這裡是同一台一起跑，會動到整台機器的步驟要換掉：
+    # apt-get 等別組裝完；update-alternatives 換 gcc、npm install -g 和 git config --global 都只影響這一組
+    rm -rf "$bin"; mkdir -p "$tree" "$bin"
+    # shellcheck disable=SC2016  # 寫進檔案，執行時才展開
+    printf '#!/bin/bash\nexec flock /tmp/apt-get.lock /usr/bin/apt-get "$@"\n' > "$bin/apt-get"
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do\n  case $1 in --install | --slave) ln -sf "$4" "$(dirname "$0")/$3"; shift 4 ;; *) shift ;; esac\ndone\n' > "$bin/update-alternatives"
+    chmod +x "$bin"/*
+    export NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
+    git config --global safe.directory '*'
     export MAVEN_ARGS="-Dmaven.repo.local=$work/m2"
     if [ "$g" = rust ]; then
         # 這份留著，裡面有 debug 版的編譯結果，下次只編譯有改的。編譯時產生的檔案都在 .gitignore 裡，不要動
@@ -182,6 +199,15 @@ run_own_group() {
         # 而且最多同時編譯 4 個，跟官方 4 核的機器一樣
         export CARGO_PROFILE_DEV_DEBUG=line-tables-only
         [ "$(nproc)" -le 4 ] || export CARGO_BUILD_JOBS=4
+    elif [ "${kind[$g]}" = checks ]; then
+        # 只要原始碼。有的檢查看編譯完有沒有檔案被改過，所以先把現在的樣子 commit 起來
+        rsync -a --delete --exclude=/.git --exclude=/dev/.clip-local-ci-prepare.sh --filter=':- .gitignore' "$comet/" "$tree/" || return 1
+        git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q -m base || return 1
+        if [ "$parallel" -gt 1 ]; then
+            mkdir -p "$bin/m2"
+            [ ! -d "$work/m2" ] || cp -a --reflink=auto "$work/m2/." "$bin/m2/" || return 1
+            export MAVEN_ARGS="-Dmaven.repo.local=$bin/m2"
+        fi
     elif [ "$tree" != "$comet" ]; then
         rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
         # 每組自己一份 Maven repo，同時 install 才不會互相蓋到。maven.repo.local.tail 不能用，flatten plugin 看不懂
@@ -191,21 +217,17 @@ run_own_group() {
         cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
         export MAVEN_ARGS="-Dmaven.repo.local=$tree/.clip-m2"
     fi
-    # shellcheck disable=SC2016  # 寫進檔案，執行時才展開
-    printf '#!/bin/bash\n[ "$(id -u)" = 0 ] || exec sudo /usr/bin/apt-get -o DPkg::Lock::Timeout=300 "$@"\nexec /usr/bin/apt-get -o DPkg::Lock::Timeout=300 "$@"\n' > "$work/bin/apt-get.$g"
-    chmod +x "$work/bin/apt-get.$g"; mv "$work/bin/apt-get.$g" "$work/bin/apt-get"
-    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$work/steps-$g.sh" && PATH="$work/bin:$PATH" bash "$work/steps-$g.sh"
+    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && bash "$bin/steps.sh"
 }
 
-# 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份
+# 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份。
+# 檢查和 TPC 會在原始碼裡留下東西，所以都用自己的一份
 run_group() {
     local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt
-    case "$g" in
-        rust | comet-*) what=own ;;
-        iceberg-*) what=iceberg target=${g#iceberg-} ;;
-        *) what=spark target=$g name=spark-sql-$g ;;
-    esac
-    [ "$parallel" -gt 1 ] && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
+    if [ -n "${kind[$g]:-}" ]; then what=own
+    elif [[ "$g" == iceberg-* ]]; then what=iceberg target=${g#iceberg-}
+    else what=spark target=$g name=spark-sql-$g; fi
+    { [ "$parallel" -gt 1 ] || [[ "${kind[$g]:-}" =~ ^(checks|tpc)$ ]]; } && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
     if [ $what = own ]; then
         tree=${temp:-$comet}; [ "$g" = rust ] && tree="$work/rust/comet"
     elif [ -n "$temp" ]; then
@@ -241,7 +263,7 @@ run_group() {
         find "$tree" -newer "$marker" -path '*/target/unit-tests.log' -exec gzip -c {} + > "$out/logs/$name.unit-tests.log.gz"
     fi
     rm -f "$marker"
-    [ -z "$temp" ] || rm -rf "$temp"
+    [ -z "$temp" ] || rm -rf "$temp" "${work:?}/bin/$g"
     printf '%s\t%s\t%s\n' "$name" "$result" $(( SECONDS - start )) >> "$out/status.tsv"
     say "$name $([ $result = passed ] && echo ✅ 通過 || echo ❌ 失敗)，$(( (SECONDS - start + 30) / 60 )) 分鐘"
 }
