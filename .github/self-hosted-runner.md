@@ -65,7 +65,7 @@ comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-c
 
 ## VM 上有什麼
 
-VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
+VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-ci 都沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
 - 映像檔本來就有：python3、tar、curl。OpenStack 的還有 unzip，GCP 的沒有。
 - workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，JDK 由 `actions/setup-java` 裝。
@@ -109,6 +109,23 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
 費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。兩次之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
 64 核那次的準備比較久，是因為從美國的鏡像站下載，之後改成挑比較近的，還沒在 GCP 上量過。
+
+### 映像檔
+
+comet-ci 的 runner 可以用我們自己做的映像檔開機（family `comet-ci`），裡面已經有工具、套件，和編譯好的 Comet main、Spark、Iceberg，
+只要編譯那個分支有改的部分。用一般的 Ubuntu 映像檔也能跑，只是每次從頭準備。
+
+用 [`garm/comet-image.sh`](../garm/comet-image.sh) 做，在 Cloud Shell 跑：
+
+```bash
+git clone https://github.com/opensource4you/clip && cd clip
+bash garm/comet-image.sh start   # 開一台暫時的機器，它自己準備，做好會關機
+bash garm/comet-image.sh save    # 大約一小時後跑：存成映像檔，刪掉那台
+```
+
+GARM 指到 family，重做之後不用改設定。第一次要在 `garm` 上換過去：
+`garm-cli scaleset update <scale set ID> --image projects/<專案>/global/images/family/comet-ci`。
+Comet 換 Spark 或 Iceberg 版本、或準備時間明顯變長時重做，舊的映像檔要自己刪。
 
 ## specula
 

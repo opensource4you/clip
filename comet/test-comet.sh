@@ -27,6 +27,7 @@ TARGET_MEM=""
 PARALLEL=""
 SHELL_MODE=false
 LIST=false
+PREPARE=0
 PROJECT_DIR_ARG=""
 TESTS=()
 
@@ -46,6 +47,7 @@ usage() {
   -c, --cpus <數量>      容器的 CPU 核心數 (預設: 系統一半；有指定 -p 時用全部)
   -m, --memory <大小>    容器的記憶體，支援單位 m, g (預設: 系統一半；有指定 -p 時用 3/4)
       --list             列出有哪些組
+      --prepare          只下載和編譯，不跑測試。之後跑同一種的組就不用再等
   -s, --shell            進入容器的互動 shell，要單獨跑一個測試時用
   -l, --log-dir <路徑>   log 的根目錄 (預設: $LOG_ROOT)
   -w, --work-dir <路徑>  放編譯結果和依賴的地方 (預設: $WORK_DIR)，刪掉就會從頭來
@@ -77,6 +79,7 @@ while [ "$#" -gt 0 ]; do
         -w|--work-dir) WORK_DIR="$2"; shift ;;
         -s|--shell) SHELL_MODE=true ;;
         --list) LIST=true ;;
+        --prepare) PREPARE=1 ;;
         -h|--help) usage; exit 0 ;;
         -*) die "不認得的選項 '$1'，用 -h 看說明" ;;
         *) PROJECT_DIR_ARG="$1" ;;
@@ -150,7 +153,8 @@ flags=(--rm --init --stop-timeout=0 --cpus="$TARGET_CPU" --memory="$TARGET_MEM" 
     --ulimit nofile="$NOFILE:$NOFILE"
     -v "$PROJECT_DIR:/source_ro:ro,z" -v "$SCRIPTS:/clip:ro,z" -v "$WORK_DIR:/work:z" -v "$WORK_DIR/home:/root:z"
     -e CI=true -e GITHUB_ACTIONS=true  # 有些測試會看，缺東西時要失敗而不是跳過，跟官方 CI 一樣
-    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz")
+    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz"
+    -e COMET_CI_PREPARE="$PREPARE")
 
 if [ "$LIST" = true ]; then
     podman run "${flags[@]}" "$IMAGE" bash /clip/run_tests.sh /source_ro /tmp/out list
@@ -167,7 +171,9 @@ exec 9> /work/.lock
 flock -n 9 || { echo "錯誤: 另一個 test-comet 正在用同一個工作目錄，等它跑完，或用 -w 換一個"; exit 1; }
 git config --global --replace-all safe.directory "*"
 mkdir -p /work/comet
+echo "複製 Comet 的原始碼"
 rsync -rlpD --checksum --delete --filter=":- .gitignore" --exclude=/dev/.clip-local-ci-prepare.sh /source_ro/ /work/comet/
+echo "安裝或更新 Rust (第一次要下載，會等幾分鐘)"
 rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update > /tmp/rustup.log 2>&1 || cat /tmp/rustup.log
 rustup default stable > /dev/null 2>&1
 cd /work
