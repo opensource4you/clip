@@ -55,10 +55,7 @@ mapfile -t tpc < <(of_kind tpc)
 mapfile -t checks < <(of_kind checks)
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
-# 久的先開始，短的放後面填空出來的位置，最後才不會只剩一組在跑
-mapfile -t hive < <(printf '%s\n' "${rows[@]}" | grep '^sql_hive')
-mapfile -t core < <(printf '%s\n' "${rows[@]}" | grep -v '^sql_hive')
-known=("${comet_own[@]}" "${core[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${hive[@]}" "${checks[@]}")
+known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${checks[@]}")
 
 groups=()
 add() {
@@ -83,6 +80,15 @@ for want in "$@"; do
             add "$want" ;;
     esac
 done
+# 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
+slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
+    sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst comet-shuffle
+    iceberg-shard-4 tpch)
+sorted=()
+for g in "${slow_first[@]}"; do [[ " ${groups[*]} " != *" $g "* ]] || sorted+=("$g"); done
+for g in "${groups[@]}"; do [[ " ${sorted[*]} " == *" $g "* ]] || sorted+=("$g"); done
+groups=("${sorted[@]}")
+
 spark_groups=() iceberg_groups=() comet_groups=()
 for g in "${groups[@]}"; do
     case "${kind[$g]:-}" in
@@ -129,6 +135,13 @@ fi
 
 # --- 準備 -------------------------------------------------------------------
 
+# Maven Central 會擋一次下載太多的 IP，每次都從頭下載的新機器很容易碰到。照官方 CI 的設定改用 Google 的鏡像站
+mirror_env="$work/mirror.env"; : > "$mirror_env"
+(cd "$comet" && python3 "$here/pr_build.py" mirror > "$work/mirror.sh" && GITHUB_ENV="$mirror_env" RUNNER_TEMP="$work" bash -eo pipefail "$work/mirror.sh") || exit 1
+while IFS= read -r line; do export "${line?}"; done < "$mirror_env"
+mirror_args=${MAVEN_ARGS:-}
+[ -n "$mirror_args" ] || echo "::warning::這個分支沒有鏡像站的設定，直接從 Maven Central 下載"
+
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
 # 對不到兩個地方表示它改過了，要回來看這裡。
 # local-ci.sh 的 Iceberg 準備時不編譯，會變成每組各自下載和編譯一次，所以在這裡先編譯好，工作寫在 CLIP_GRADLE。
@@ -141,10 +154,13 @@ if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '; exit 0$')" -n
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
+# TRIAL: no native build, only downloads
+sed -i 's/^  (cd "$REPO\/native" && cargo build --profile ci)$/  mkdir -p "$REPO\/native\/target\/ci"; touch "$REPO\/native\/target\/ci\/libcomet.so" "$REPO\/native\/target\/ci\/libcomet_test_udfs.so"/' "$prepare_sh"; grep -n "touch.*libcomet" "$prepare_sh" || exit 1
+curl -sS -m 10 -o /dev/null https://repo.maven.apache.org/maven2/ && { echo "central is not blocked"; exit 1; }
 maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
 sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
-  setup_jdk 17; build_native; export MAVEN_ARGS=\"-Dmaven.repo.local=$work/m2\"\\
+  setup_jdk 17; build_native; export MAVEN_ARGS=\"$mirror_args -Dmaven.repo.local=$work/m2\"\\
   install_comet $maven_opts; exit 0\\
 fi\\
 . \"$here/reuse_comet.sh\"" "$prepare_sh"
@@ -184,11 +200,11 @@ run_own_group() {
     chmod +x "$bin"/*
     export NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
     git config --global safe.directory '*'
-    export MAVEN_ARGS="-Dmaven.repo.local=$work/m2"
+    export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/m2"
     if [ "$g" = rust ]; then
         # 這份留著，裡面有 debug 版的編譯結果，下次只編譯有改的。編譯時產生的檔案都在 .gitignore 裡，不要動
         rsync -a --delete --filter=':- .gitignore' "$comet/" "$tree/" || return 1
-        export MAVEN_ARGS="-Dmaven.repo.local=$work/rust/m2"
+        export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/rust/m2"
         export RUSTFLAGS="-Clink-arg=-fuse-ld=bfd"
         # 連結一個測試執行檔要好幾 GB 記憶體，同時連結太多個會被 OOM 砍掉：debug info 只留行號 (每個約 2 GB)，
         # 而且最多同時編譯 4 個，跟官方 4 核的機器一樣
@@ -201,7 +217,7 @@ run_own_group() {
         if [ "$parallel" -gt 1 ]; then
             mkdir -p "$bin/m2"
             [ ! -d "$work/m2" ] || cp -a --reflink=auto "$work/m2/." "$bin/m2/" || return 1
-            export MAVEN_ARGS="-Dmaven.repo.local=$bin/m2"
+            export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$bin/m2"
         fi
     elif [ "$tree" != "$comet" ]; then
         rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
@@ -210,7 +226,7 @@ run_own_group() {
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
         cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
-        export MAVEN_ARGS="-Dmaven.repo.local=$tree/.clip-m2"
+        export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$tree/.clip-m2"
     fi
     cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && bash "$bin/steps.sh"
 }
@@ -267,7 +283,7 @@ run_group() {
 
 # 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
 # sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
-slices=$(( $(nproc) / 2 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
+slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
 declare -A running=() slice_of=()
 load=()
 for (( i = 0; i < slices; i++ )); do load[i]=0; done
@@ -294,7 +310,7 @@ start_group() {
     # 放到目前最少組在用的那 8 核
     for (( i = 1; i < slices; i++ )); do [ "${load[i]}" -ge "${load[slice]}" ] || slice=$i; done
     (
-        [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 2 ))-$(( slice * 2 + 1 ))" "$BASHPID" > /dev/null
+        [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 8 ))-$(( slice * 8 + 7 ))" "$BASHPID" > /dev/null
         run_group "$g"
     ) &
     running[$!]=$g
