@@ -249,15 +249,29 @@ run_group() {
 echo test > "$work/phase"
 say "開始測試，同時跑 $parallel 組，共 ${#groups[@]} 組: ${groups[*]}"
 echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
-declare -A running=()
+# 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
+# sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
+slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
+declare -A running=() slice_of=()
+load=()
+for (( i = 0; i < slices; i++ )); do load[i]=0; done
 for g in "${groups[@]}"; do
     # usage 也是背景工作，不能用不帶參數的 wait -n
     while [ "${#running[@]}" -ge "$parallel" ]; do
         wait -n -p done_pid "${!running[@]}"
         unset "running[$done_pid]"
+        slice=${slice_of[$done_pid]:-0}
+        [ "$slices" -eq 0 ] || load[slice]=$(( load[slice] - 1 ))
     done
-    run_group "$g" &
+    # 放到目前最少組在用的那 8 核
+    slice=0
+    for (( i = 1; i < slices; i++ )); do [ "${load[i]}" -ge "${load[slice]}" ] || slice=$i; done
+    (
+        [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 8 ))-$(( slice * 8 + 7 ))" "$BASHPID" > /dev/null
+        run_group "$g"
+    ) &
     running[$!]=$g
+    [ "$slices" -eq 0 ] || { slice_of[$!]=$slice; load[slice]=$(( load[slice] + 1 )); }
 done
 wait "${!running[@]}"
 echo collect > "$work/phase"
