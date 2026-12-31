@@ -5,6 +5,7 @@
 預設只在終端機印出統計摘要（--dump 會另外替每個人寫一個 markdown 檔）。API 回應會連同 ETag 存在 ~/.cache/gh_activity/，重跑時沒變的回 304，不扣額度。
 另外每個 PR 抓到的原始資料也會存一份（~/.cache/gh_activity/pr/），搜尋結果裡的 updated_at 沒變的 PR
 整包重用、一個請求都不發，所以重跑只會重抓這段時間有動過的 PR。
+commit 清單按月存，結束超過 90 天的月份直接用快取，之後重跑只問最近幾個月。
 stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的時間，方便看時間花在哪。
 
 用法：
@@ -617,15 +618,36 @@ def _snapshot():
 def _elapsed(t0, s0):
     """從 t0 / s0 到現在：秒數、請求數、304 命中、等待額度、PR 快取命中。"""
     s1 = _snapshot()
-    d = {k: s1.get(k, 0) - s0.get(k, 0) for k in ("requests", "not_modified", "wait", "pr_cached", "pr_fetched")}
+    d = {k: s1.get(k, 0) - s0.get(k, 0) for k in ("requests", "not_modified", "settled", "wait", "pr_cached", "pr_fetched")}
     parts = [f"{d['requests']} 次請求"]
     if d["not_modified"]:
         parts.append(f"304 命中 {d['not_modified']}")
+    if d["settled"]:
+        parts.append(f"舊月份直接用快取 {d['settled']} 頁")
     if d["wait"]:
         parts.append(f"等待額度 {d['wait']:.0f}s")
     if d["pr_cached"] or d["pr_fetched"]:
         parts.append(f"PR 沒變直接用快取 {d['pr_cached']}、重抓 {d['pr_fetched']}")
     return f"{time.time() - t0:.1f}s（{'、'.join(parts)}）"
+
+
+PROGRESS_EVERY = 10     # 一個階段跑很久時，每隔幾秒印一次進度
+
+
+def _parallel(fn, items, workers, label=None):
+    """同時跑 fn(item)，照順序回傳結果。有一個失敗或按了 Ctrl-C，還沒開始的就全部取消，不會卡著等它們跑完。"""
+    items = list(items)
+    pool, last = ThreadPoolExecutor(max_workers=workers), time.time()
+    try:
+        futures = [pool.submit(fn, i) for i in items]
+        for n, f in enumerate(as_completed(futures), 1):
+            f.result()
+            if label and time.time() - last >= PROGRESS_EVERY and n < len(items):
+                last = time.time()
+                print(f"  {label} {n}/{len(items)}", file=sys.stderr)
+        return [f.result() for f in futures]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _wait(seconds):
@@ -679,13 +701,14 @@ def _save_etag(url, repo, etag, nxt, data):
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp = _cache_path(url) + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"etag": etag, "next": nxt, "url": url, "repo": repo, "data": data}, f)
+        json.dump({"etag": etag, "next": nxt, "url": url, "repo": repo, "at": int(time.time()), "data": data}, f)
     os.replace(tmp, _cache_path(url))
 
 
-def get(url, params=None, accept="application/vnd.github+json", repo=None):
+def get(url, params=None, accept="application/vnd.github+json", repo=None, settled=None):
     """呼叫 API，處理 rate limit 與 ETag 快取，回傳 (json, next_url)。
-    repo：這份資料屬於哪個 repo。網址裡看得出來就不用給；翻頁和轉址的網址只有 repo 的數字 id，要由呼叫端帶下來。"""
+    repo：這份資料屬於哪個 repo。網址裡看得出來就不用給；翻頁和轉址的網址只有 repo 的數字 id，要由呼叫端帶下來。
+    settled：這份資料過了哪個時間（epoch 秒）就不會再變。快取是在那之後抓的就直接用，連 304 都不問。"""
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
     repo = repo or _url_repo(url)
@@ -697,6 +720,9 @@ def get(url, params=None, accept="application/vnd.github+json", repo=None):
         try:
             cached = json.load(open(_cache_path(url)))
             headers["If-None-Match"] = cached["etag"]
+            if settled and cached.get("at", 0) > settled:
+                _count(settled=1)
+                return cached["data"], cached.get("next")
         except (ValueError, KeyError):
             cached = None
     while True:
@@ -714,8 +740,8 @@ def get(url, params=None, accept="application/vnd.github+json", repo=None):
             return data, nxt
         if status == 304 and cached:
             _count(not_modified=1)
-            if "url" not in cached:
-                _save_etag(url, repo, cached["etag"], cached.get("next"), cached["data"])   # 舊格式補上來源
+            if "url" not in cached or settled:
+                _save_etag(url, repo, cached["etag"], cached.get("next"), cached["data"])   # 舊格式補上來源，或記下確認過的時間
             return cached["data"], cached.get("next")
         if status in (301, 302, 307, 308) and h.get("Location"):
             url = h["Location"]
@@ -833,60 +859,91 @@ def _search_batch(batch, fields=SEARCH_FIELDS):
     return [(q, data[f"s{i}"]) for i, (q, _) in enumerate(batch)]
 
 
-def search_many(queries, fields=SEARCH_FIELDS):
+def search_many(queries, fields=SEARCH_FIELDS, stop=None):
     """一次送多個搜尋字串：每 SEARCHES_PER_REQUEST 個塞成一個 GraphQL 請求（alias），
-    最多 SEARCH_WORKERS 個請求同時送，各自翻頁到完。
-    回傳 {搜尋字串: (items, issueCount)}。issueCount 是真正的總數，超過 1000 表示結果被截斷。"""
-    results = {q: ([], 0) for q in queries}
-    pending = {q: None for q in queries}   # 搜尋字串 → 下一頁的 cursor
-    while pending:
-        todo = list(pending.items())
-        batches = [todo[i:i + SEARCHES_PER_REQUEST] for i in range(0, len(todo), SEARCHES_PER_REQUEST)]
-        with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
-            pages = [p for out in pool.map(lambda b: _search_batch(b, fields), batches) for p in out]
-        for q, r in pages:
-            items, _ = results[q]
-            items.extend(n for n in r["nodes"] if n)   # is:pr 之外的 node 會是空物件
-            results[q] = (items, r["issueCount"])
-            if r["pageInfo"]["hasNextPage"]:
-                pending[q] = r["pageInfo"]["endCursor"]
-            else:
-                del pending[q]
+    最多 SEARCH_WORKERS 組同時跑，每組各自翻頁到完，不用等別組。
+    回傳 {搜尋字串: (items, issueCount)}。issueCount 是真正的總數，超過 1000 表示結果被截斷。
+    stop(搜尋字串, issueCount) 為真就只抓第一頁：呼叫端看到筆數就會切小重搜，後面九頁抓了也是丟掉。"""
+    def run(batch):
+        out, pending = {q: ([], 0) for q in batch}, {q: None for q in batch}   # 搜尋字串 → 下一頁的 cursor
+        while pending:
+            for q, r in _search_batch(list(pending.items()), fields):
+                out[q][0].extend(n for n in r["nodes"] if n)   # is:pr 之外的 node 會是空物件
+                out[q] = (out[q][0], r["issueCount"])
+                if r["pageInfo"]["hasNextPage"] and not (stop and stop(q, r["issueCount"])):
+                    pending[q] = r["pageInfo"]["endCursor"]
+                else:
+                    del pending[q]
+        return out
+    batches = [queries[i:i + SEARCHES_PER_REQUEST] for i in range(0, len(queries), SEARCHES_PER_REQUEST)]
+    results = {}
+    for out in _parallel(run, batches, SEARCH_WORKERS, "搜尋"):
+        results.update(out)
     return results
 
 
-def get_all(url, params=None, key=None, accept="application/vnd.github+json"):
+SEARCH_MAX = 1000       # GitHub 一個搜尋最多給幾筆，超過的拿不到
+SEARCH_SPLIT = 500      # 超過上限時切成每段大約這麼多筆，各段可以同時抓
+
+
+def split_days(since, until, total):
+    """把 since ~ until（含）切成幾段，讓 total 筆分到每段大約 SEARCH_SPLIT 筆。只有一天的切不動，呼叫前要先檢查。"""
+    d0, d1 = (datetime.strptime(d, "%Y-%m-%d") for d in (since, until))
+    days = (d1 - d0).days + 1
+    n = min(days, max(2, math.ceil(total / SEARCH_SPLIT)))
+    cuts = [d0 + timedelta(days=days * i // n) for i in range(n + 1)]
+    return [(a.strftime("%Y-%m-%d"), (b - timedelta(days=1)).strftime("%Y-%m-%d")) for a, b in zip(cuts, cuts[1:])]
+
+
+def get_all(url, params=None, key=None, accept="application/vnd.github+json", settled=None):
     params = dict(params or {}, per_page=100)
-    data, nxt = get(url, params, accept)
+    data, nxt = get(url, params, accept, settled=settled)
     out = list(data[key] if key else data)
     while nxt:
-        data, nxt = get(nxt, accept=accept, repo=_url_repo(url))
+        data, nxt = get(nxt, accept=accept, repo=_url_repo(url), settled=settled)
         out.extend(data[key] if key else data)
     return out
 
 
+COMMITS_SETTLE_DAYS = 90    # 一個月結束這麼多天之後，那個月的 commit 清單就當成不會再變。
+                            # 留這麼久是因為用 merge commit 的 repo（kubernetes），PR 裡幾週前的 commit 會到 merge 那天才出現
+
+
 def list_commits(repo, since, until):
     """列出 repo 在 since ~ until（YYYY-MM-DD）之間 default branch 上的 commit，新的在前。
+    以整個月為單位分開抓：各月可以同時抓，而且網址不會因為今天是哪天、又多了幾個 commit 就變，下次能用快取。
     commit 多的 repo 翻到後面幾頁時，GitHub 可能回 422 處理逾時（翻頁越深越慢）。遇到就把時間區間對半拆開重抓，
     每段都從第 1 頁翻起，深度變淺就過得了。拆到一小時以內還逾時才放棄那一段（只警告，不中斷）。"""
     f = "%Y-%m-%dT%H:%M:%SZ"
-    todo, found = [(f"{since}T00:00:00Z", f"{until}T23:59:59Z")], {}
-    while todo:
-        s, u = todo.pop()
-        try:
-            rows = get_all(f"{API}/repos/{repo}/commits", {"since": s, "until": u})
-        except SlowRequest:
-            d0, d1 = datetime.strptime(s, f), datetime.strptime(u, f)
-            if d1 - d0 <= timedelta(hours=1):
-                print(f"  警告：{repo} 在 {s} ~ {u} 的 commit 一直逾時，略過這一段", file=sys.stderr)
-                continue
-            mid = d0 + timedelta(seconds=int((d1 - d0).total_seconds()) // 2)
-            print(f"  commits 逾時，把 {s} ~ {u} 對半拆開重抓", file=sys.stderr)
-            todo += [(s, mid.strftime(f)), ((mid + timedelta(seconds=1)).strftime(f), u)]
-            continue
-        for c in rows:
-            found.setdefault(c["sha"], c)
+    months, m = [], datetime.strptime(since[:7], "%Y-%m")
+    while m.strftime("%Y-%m-%d") <= until:
+        nxt = (m + timedelta(days=32)).replace(day=1)
+        months.append((m, nxt - timedelta(seconds=1)))
+        m = nxt
+
+    def run(month):
+        settled = month[1].replace(tzinfo=timezone.utc).timestamp() + COMMITS_SETTLE_DAYS * 86400
+        todo, rows = [month], []
+        while todo:
+            d0, d1 = todo.pop()
+            s, u = d0.strftime(f), d1.strftime(f)
+            try:
+                rows += get_all(f"{API}/repos/{repo}/commits", {"since": s, "until": u}, settled=settled)
+            except SlowRequest:
+                if d1 - d0 <= timedelta(hours=1):
+                    print(f"  警告：{repo} 在 {s} ~ {u} 的 commit 一直逾時，略過這一段", file=sys.stderr)
+                    continue
+                mid = d0 + timedelta(seconds=int((d1 - d0).total_seconds()) // 2)
+                print(f"  commits 逾時，把 {s} ~ {u} 對半拆開重抓", file=sys.stderr)
+                todo += [(d0, mid), (mid + timedelta(seconds=1), d1)]
+        return rows
+
     date = lambda c: ((c.get("commit") or {}).get("committer") or {}).get("date") or ""
+    found = {}
+    for rows in _parallel(run, months, WORKERS, "commits：月份"):
+        for c in rows:
+            if in_range(date(c), since, until):
+                found.setdefault(c["sha"], c)
     return sorted(found.values(), key=date, reverse=True)
 
 
@@ -1166,9 +1223,8 @@ def pr_meta(i):
 
 def search_prs(repo, since, users):
     """搜出這群人在 repo 裡開過、留言過、review 過的 PR（去重）。回傳 (pr 清單, 搜尋次數)。
-    三種關係各分批，所有批次一起丟給 search_many；撞到 1000 筆上限的批次對半拆開重搜。
-    拆到只剩一個帳號還超過 1000 筆（區間拉到幾年時，量大的 reviewer 會這樣），改把 updated 的日期區間對半拆，
-    一直拆到每段都在 1000 筆以內。最後一段維持 updated:>=日期 不設上界，執行期間才更新的 PR 也撈得到。"""
+    三種關係各分批，所有批次一起丟給 search_many；撞到 1000 筆上限的批次，照筆數把 updated 的日期區間
+    切成幾段重搜，一直切到每段都在 1000 筆以內；切到一天還超過就拆帳號。最後一段維持 updated:>=日期 不設上界，執行期間才更新的 PR 也撈得到。"""
     head = f"is:pr repo:{repo}"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -1185,19 +1241,20 @@ def search_prs(repo, since, users):
         qs = {query(*t): t for t in todo}
         n_queries += len(qs)
         todo = []
-        for q, (items, total) in search_many(list(qs)).items():
+        can_split = lambda q: qs[q][2] < (qs[q][3] or today)
+        redo = lambda q, n: n > SEARCH_MAX and (can_split(q) or len(qs[q][1]) > 1)
+        for q, (items, total) in search_many(list(qs), stop=redo).items():
             rel, batch, s, u = qs[q]
-            if total > 1000 and len(batch) > 1:
+            if total > SEARCH_MAX and can_split(q):
+                parts = split_days(s, u or today, total)
+                parts[-1] = (parts[-1][0], u)
+                todo += [(rel, batch, *p) for p in parts]
+                continue
+            if total > SEARCH_MAX and len(batch) > 1:     # 同一天就超過（例如整個 repo 的 PR 一起被貼標籤），改拆帳號
                 mid = len(batch) // 2
                 todo += [(rel, batch[:mid], s, u), (rel, batch[mid:], s, u)]
                 continue
-            if total > 1000 and s < (u or today):
-                d0, d1 = datetime.strptime(s, "%Y-%m-%d"), datetime.strptime(u or today, "%Y-%m-%d")
-                mid = d0 + (d1 - d0) / 2
-                todo += [(rel, batch, s, mid.strftime("%Y-%m-%d")),
-                         (rel, batch, (mid + timedelta(days=1)).strftime("%Y-%m-%d"), u)]
-                continue
-            if total > 1000:
+            if total > SEARCH_MAX:
                 print(f"  警告：{rel}:{batch[0]} 在 {s} 單日的搜尋結果超過 1000 筆上限，結果被截斷", file=sys.stderr)
             for i in items:
                 found.setdefault(i["number"], i)
@@ -1211,27 +1268,26 @@ def verify_or_semantics(repo, since, users):
         return
     base = f"is:pr repo:{repo} updated:>={since}"
     single, both = f"{base} author:{users[0]}", f"{base} author:{users[0]} author:{users[1]}"
-    res = search_many([single, both])
+    res = search_many([single, both], stop=lambda q, n: True)      # 只比筆數，一頁就夠
     if res[both][1] < res[single][1]:
         sys.exit("GitHub 搜尋對重複的 author: 不是「或」的語意，無法批次搜尋。請回報這個問題。")
 
 
 def search_date_range(make_query, since, until, fields):
-    """make_query(since, until) 回傳一個帶日期區間的搜尋字串。撞到 1000 筆上限的區間對半拆開重搜，
+    """make_query(since, until) 回傳一個帶日期區間的搜尋字串。撞到 1000 筆上限的區間照筆數切成幾段重搜，
     合併所有結果（依 number 去重）。給「區間內所有 merged PR」這種人數無關、只能用日期切的搜尋用。"""
     found, todo, n_queries = {}, [(since, until)], 0
     while todo:
         qs = {make_query(s, u): (s, u) for s, u in todo}
         n_queries += len(qs)
         todo = []
-        for q, (items, total) in search_many(list(qs), fields).items():
+        can_split = lambda q: qs[q][0] < qs[q][1]
+        for q, (items, total) in search_many(list(qs), fields, lambda q, n: n > SEARCH_MAX and can_split(q)).items():
             s, u = qs[q]
-            if total > 1000 and s < u:
-                d0, d1 = datetime.strptime(s, "%Y-%m-%d"), datetime.strptime(u, "%Y-%m-%d")
-                mid = d0 + (d1 - d0) / 2
-                todo += [(s, mid.strftime("%Y-%m-%d")), ((mid + timedelta(days=1)).strftime("%Y-%m-%d"), u)]
+            if total > SEARCH_MAX and can_split(q):
+                todo += split_days(s, u, total)
                 continue
-            if total > 1000:
+            if total > SEARCH_MAX:
                 print(f"  警告：{q} 單日超過 1000 筆，結果被截斷", file=sys.stderr)
             for i in items:
                 found.setdefault(i["number"], i)

@@ -422,6 +422,90 @@ class WholeRun(CacheCase):
         self.assertEqual(found["alice"]["apache/kafka#1"]["authored"]["state"], "merged")
 
 
+class Fast(CacheCase):
+    """抓資料的順序和分段改了，拿到的東西不能變。"""
+
+    def setUp(self):
+        super().setUp()
+        self.log = []
+        day = lambda n: g.datetime(2026, 1, 1) + g.timedelta(days=n % 365)
+        # 3000 個 PR 分散在一年裡，另外有 1500 個在同一天更新
+        self.prs = [{"number": n, "title": f"t{n}", "url": f"https://github.com/{PUBLIC}/pull/{n}", "state": "MERGED",
+                     "createdAt": "2026-01-01T00:00:00Z", "mergedAt": "x", "author": {"login": f"u{n % 4}"}, "comments": {"totalCount": 0},
+                     "updatedAt": ("2026-07-04" if n >= 3000 else day(n).strftime("%Y-%m-%d")) + "T01:00:00Z"} for n in range(4500)]
+        self.commits = [{"sha": str(n), "url": f"{API}/repos/{PUBLIC}/commits/{n}",
+                         "commit": {"message": "m", "committer": {"date": day(n).strftime("%Y-%m-%dT05:00:00Z")}}} for n in range(2000)]
+        for name, value in (("_request", self.request), ("TOKEN", "t")):
+            p = mock.patch.object(g, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def request(self, url, headers, method="GET", body=None):
+        self.log.append(url)
+        if method == "GET":
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+            rows = [c for c in self.commits if q["since"] <= c["commit"]["committer"]["date"] <= q["until"]]
+            page = int(q.get("page", 1))
+            if headers.get("If-None-Match") == str(len(rows)):
+                return 304, {}, b""
+            more = {"Link": f'<{url.split("&page")[0]}&page={page + 1}>; rel="next"'} if len(rows) > page * 100 else {}
+            return 200, {"ETag": str(len(rows)), **more}, json.dumps(rows[page * 100 - 100:page * 100]).encode()
+        v, out = json.loads(body)["variables"], {}
+        for i in range(len(v) // 2):
+            text, at = v[f"q{i}"], int(v[f"c{i}"] or 0)
+            lo, hi = re.search(r"(?:updated|merged):(?:>=)?([\d-]+)(?:\.\.([\d-]+))?", text).groups()
+            who = set(re.findall(r"(?:author|commenter|reviewed-by):(\S+)", text))
+            hit = [p for p in self.prs if lo <= p["updatedAt"][:10] <= (hi or "9") and (not who or p["author"]["login"] in who)]
+            page = hit[:1000][at:at + 100]
+            out[f"s{i}"] = {"issueCount": len(hit), "nodes": page,
+                            "pageInfo": {"hasNextPage": at + 100 < min(len(hit), 1000), "endCursor": str(at + 100)}}
+        return 200, {}, json.dumps({"data": out}).encode()
+
+    def test_searches_find_everything(self):
+        got, _ = g.search_prs(PUBLIC, "2026-02-01", ["u0", "u1", "u2"])
+        self.assertEqual({p["number"] for p in got},
+                         {p["number"] for p in self.prs if p["updatedAt"] >= "2026-02-01" and p["author"]["login"] != "u3"})
+        self.prs = self.prs[:3000]
+        got, _ = g.search_date_range(lambda s, u: f"is:pr merged:{s}..{u}", "2026-01-10", "2026-11-30", g.SEARCH_FIELDS)
+        self.assertEqual({p["number"] for p in got}, {p["number"] for p in self.prs if "2026-01-10" <= p["updatedAt"][:10] <= "2026-11-30"})
+        self.assertNotIn("警告", self.err.getvalue())
+
+    def test_commits(self):
+        want = [c["sha"] for c in self.commits if "2026-02-10" <= c["commit"]["committer"]["date"][:10] <= "2026-12-20"]
+        at = lambda day: mock.patch.object(g.time, "time", lambda: g.datetime.fromisoformat(day + "T00:00:00+00:00").timestamp())
+        with at("2026-12-20"):
+            got = g.list_commits(PUBLIC, "2026-02-10", "2026-12-20")
+        self.assertEqual(sorted(c["sha"] for c in got), sorted(want))
+        dates = [c["commit"]["committer"]["date"] for c in got]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+        # 隔天再跑：結束超過 90 天的月份（二月到八月）不用問，其他只問有沒有變，而且晚進來的 commit 看得到
+        self.log.clear()
+        self.commits.append({"sha": "late", "commit": {"message": "m", "committer": {"date": "2026-10-03T00:00:00Z"}}})
+        with at("2026-12-21"):
+            again = g.list_commits(PUBLIC, "2026-02-10", "2026-12-20")
+        self.assertEqual({c["sha"] for c in again} - {c["sha"] for c in got}, {"late"})
+        self.assertEqual({u.split("since=")[1][:7] for u in self.log}, {"2026-09", "2026-10", "2026-11", "2026-12"})
+
+    def test_split_days(self):
+        for args in (("2024-01-01", "2026-12-31", 22000), ("2026-02-28", "2026-03-01", 9000), ("2024-02-28", "2024-03-02", 1001)):
+            parts = g.split_days(*args)
+            self.assertEqual((parts[0][0], parts[-1][1]), args[:2])
+            d = lambda x: g.datetime.strptime(x, "%Y-%m-%d")
+            self.assertTrue(all(a <= b for a, b in parts))
+            self.assertTrue(all(d(q[0]) - d(p[1]) == g.timedelta(days=1) for p, q in zip(parts, parts[1:])), parts)
+
+    def test_an_error_stops_the_rest(self):
+        ran = []
+
+        def fn(i):
+            ran.append(i)
+            g.time.sleep(0.01)
+            raise RuntimeError("x")
+        with self.assertRaises(RuntimeError):
+            g._parallel(fn, range(500), 2)
+        self.assertLess(len(ran), 50)
+
+
 class Sources(CacheCase):
     def test_names(self):
         p = src.People({"a": ["LIN, CHI-SHIANG"], "b": ["陳小明 Ming Chen"], "c": ["Same Name"], "d": ["Same Name"], "e": ["Eve"]})
