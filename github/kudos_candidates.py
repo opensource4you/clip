@@ -13,7 +13,7 @@ kudos.json 的句子不是程式產生的：這支只負責把素材挑出來，
   python kudos_candidates.py --prune                    # 直接把掉出時間窗的句子從 kudos.json 拿掉
 
 只讀快取（~/.cache/gh_activity/pr/，或 GH_ACTIVITY_CACHE / --cache-dir），不打 GitHub API。
-快取裡只有被 gh_activity.py 抓過的 PR；沒有 detail 的 PR（多半是只被 review 過的）標題會是空的，寫句子前自己去看。
+快取裡只有被 gh_activity.py 抓過的 PR；還沒補過基本資料的舊檔案（見 gh_activity.py --backfill）標題會是空的，寫句子前自己去看。
 """
 import argparse
 import glob
@@ -42,6 +42,14 @@ def pr_ref(data):
         if m:
             return f"{m.group(1)}#{m.group(2)}"
     return None
+
+
+def details(c):
+    """PR 的作者、標題、日期、描述。只被 review 過的 PR 沒有 detail，就用每個 PR 都會存的基本資料（pr）。"""
+    m = c.get("pr") or {}
+    basic = {"title": m.get("title"), "user": {"login": m.get("author")}, "state": "open" if m.get("state") == "open" else "closed",
+             "html_url": m.get("url"), **{k: m.get(k) for k in ("created_at", "merged_at", "closed_at")}} if m else {}
+    return {**basic, **((c.get("data") or {}).get("detail") or {})}
 
 
 def day(ts):
@@ -78,7 +86,8 @@ def collect(cache_dir, users, since, until, old_before=""):
     for path in files:
         try:
             with open(path) as f:
-                data = json.load(f)["data"]
+                c = json.load(f)
+            data = dict(c["data"], detail=details(c))
         except (ValueError, KeyError, OSError):
             continue
         ref = pr_ref(data)

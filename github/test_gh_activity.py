@@ -7,15 +7,19 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import community_sources as src
 import gh_activity as g
+import kudos_candidates
 
 API = "https://api.github.com"
 SECRET = "TOP-SECRET-TEXT"
@@ -207,6 +211,270 @@ class Labels(CacheCase):
             with open(os.path.join(self.dir, sha(url))) as f:
                 doc = json.load(f)
             self.assertEqual((doc["url"], doc["repo"]), (url, PUBLIC))
+
+
+class FakeGitHub:
+    """假的 GitHub API：兩個 repo（一個公開、一個不是），各有 alice 開的 PR、bob 的 review、別人接走 alice 出的題。"""
+
+    def __init__(self, repos):
+        self.repos, self.log, self.broken_batches = repos, [], 0
+
+    def pull(self, repo, n):
+        text = "hello" if self.repos[repo] else SECRET
+        author = {1: "alice", 2: "carol"}[n]
+        return {"number": n, "title": f"KAFKA-{n}: {text}", "url": f"https://github.com/{repo}/pull/{n}", "state": "MERGED", "isDraft": False,
+                "createdAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-05T00:00:00Z", "mergedAt": "2026-12-05T00:00:00Z",
+                "closedAt": "2026-12-05T00:00:00Z", "authorAssociation": "CONTRIBUTOR", "author": {"login": author},
+                "body": text, "comments": {"totalCount": 1}, "additions": 100 * n, "deletions": n, "changedFiles": 3,
+                "closingIssuesReferences": {"nodes": [
+                    {"number": 50, "title": text, "url": f"https://github.com/{repo}/issues/50", "createdAt": "2026-11-01T00:00:00Z",
+                     "body": text, "author": {"login": "alice"}, "repository": {"nameWithOwner": repo, "isPrivate": not self.repos[repo]}},
+                    # 公開的 PR 連到非公開的 issue：用維護者的 token 看得到
+                    {"number": 51, "title": SECRET, "url": f"https://github.com/{HIDDEN}/issues/51", "createdAt": "2026-11-01T00:00:00Z",
+                     "body": SECRET, "author": {"login": "alice"}, "repository": {"nameWithOwner": HIDDEN, "isPrivate": True}}]}}
+
+    def graphql(self, q, v):
+        if "search(" in q:
+            out = {}
+            for i in range(q.count("search(query")):
+                text = v[f"q{i}"]
+                repo = re.search(r"repo:(\S+)", text).group(1)
+                nums = [1, 2] if "is:unmerged" not in text else []
+                out[f"s{i}"] = {"issueCount": len(nums), "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                "nodes": [self.pull(repo, n) for n in nums]}
+            return out, []
+        if "pullRequest(" in q:
+            nums = [int(n) for n in re.findall(r"number: (\d+)", q)]
+            if len(nums) > 1 and self.broken_batches:
+                return None, []
+            repo = f"{v['o']}/{v['n']}"
+            return {"repository": {f"p{n}": self.pull(repo, n) for n in nums if n in (1, 2)}}, [{"type": "NOT_FOUND"}] * (max(nums) > 2)
+        if "isPrivate" in q:
+            return {a: {"isPrivate": not self.repos[f"{o}/{n}"]} for a, o, n in re.findall(r'(r\d+): repository\(owner: "([^"]+)", name: "([^"]+)"', q)}, []
+        names = {"alice": "Alice Wonder", "bob": None}
+        return {a: {"name": names[u]} for a, u in re.findall(r'(u\d+): user\(login: "([^"]+)"', q)}, []
+
+    def request(self, url, headers, method="GET", body=None):
+        self.log.append(url)
+        if url == g.GRAPHQL:
+            q = json.loads(body)
+            data, errors = self.graphql(q["query"], q["variables"])
+            return (200, {}, json.dumps({"data": data, "errors": errors}).encode()) if data else (502, {}, b"")
+        m = re.match(rf"{API}/repos/([^/]+/[^/?]+)/([^?]*)", url)
+        if not m:      # JIRA
+            return 200, {}, json.dumps({"issues": []}).encode()
+        repo, rest = m.groups()
+        text = "please fix this race, it can lose data when the leader changes" if self.repos[repo] else SECRET * 5
+        n = int((re.search(r"/(\d+)", "/" + rest) or [0, 0])[1])
+        rows = {"commits": [{"sha": "a", "url": f"{API}/repos/{repo}/commits/a", "author": {"login": "bob"},
+                             "commit": {"message": "x (#1)", "author": {"name": "Robert Builder"}, "committer": {"date": "2026-12-05T00:00:00Z"}}}],
+                "releases": [{"tag_name": t, "name": text, "draft": d, "published_at": "2026-12-06T00:00:00Z", "author": {"login": "bob"},
+                              "url": f"{API}/repos/{repo}/releases/{t}", "html_url": f"https://github.com/{repo}/releases/tag/{t}"}
+                             for t, d in (("v1", False), ("v2-" + SECRET, True))],
+                f"issues/{n}/comments": [comment(repo, n, text, "bob")],
+                f"pulls/{n}/reviews": [review(repo, n, text, user="bob"), review(repo, n, SECRET, "PENDING", "alice")],
+                f"pulls/{n}/comments": [dict(comment(repo, n, text, "bob"), path="A.java", diff_hunk="@@", url=f"{API}/repos/{repo}/pulls/comments/1")],
+                f"pulls/{n}/commits": [{"sha": "b", "url": f"{API}/repos/{repo}/commits/b", "commit": {"committer": {"date": "2026-12-04T00:00:00Z"}}}],
+                f"pulls/{n}/files": [{"filename": "src/A.java", "contents_url": f"{API}/repos/{repo}/contents/src/A.java"}],
+                f"pulls/{n}": {"title": text, "state": "closed", "url": f"{API}/repos/{repo}/pulls/{n}", "html_url": f"https://github.com/{repo}/pull/{n}",
+                               "merged_at": "2026-12-05T00:00:00Z", "created_at": "2026-12-01T00:00:00Z", "additions": 100 * n, "deletions": n,
+                               "changed_files": 3, "user": {"login": "alice"}, "body": text}}[rest]
+        return 200, {"ETag": "e"}, json.dumps(rows).encode()
+
+
+def mail(i, name, subject, body="", private=False, reply="<x>"):
+    return {"id": i, "epoch": 1797000000, "subject": subject, "from": f"{name} <xx...@example.com>", "private": private,
+            "in-reply-to": reply, "body": body}
+
+
+MAILS = [mail("m1", "Alice Wonder via dev", "[DISCUSS] KIP-9: Better things", "I propose this.\n\nask me at alice@example.com", reply=""),
+         mail("m2", '"Builder, Robert"', "Re: [VOTE] KIP-9: Better things",
+              "+1 (binding)\n\nThanks\n\nOn Tue, Dec 1, 2026 at 1:02 AM Someone <s@example.com>\nwrote:\n\n> the original mail"),
+         mail("m3", "Alice Wonder (Jira) via dev", "[jira] [Created] (KAFKA-1) x"),
+         mail("m4", "Stranger Danger", "Re: [VOTE] 4.4.0 RC1", "-1"),
+         mail("m5", "Alice Wonder", SECRET, SECRET, private=True)]
+
+
+def fake_fetch(url, headers=None):
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    if "stats.lua" in url:
+        return {"active_months": {"2026-12": 5}, "emails": MAILS if q["d"] == "2026-12" else []}
+    if "email.lua" in url:
+        return next(m for m in MAILS if m["id"] == q["id"])
+    return {"totalSize": 2, "results": [
+        {"id": "7", "title": "KIP-9: Better things", "history": {"createdDate": "2026-12-02T00:00:00.000Z",
+                                                                 "createdBy": {"username": "alice", "displayName": "A"}}},
+        {"id": "8", "title": "KIP Template", "history": {"createdDate": "2026-12-02T00:00:00.000Z", "createdBy": {}}}]}
+
+
+@unittest.skipUnless(g.shutil.which("zstd"), "需要 zstd")
+class WholeRun(CacheCase):
+    """從評比、收各種來源到上傳，整個跑一遍。"""
+
+    def setUp(self):
+        super().setUp()
+        self.visible = {"apache/kafka": "false public", HIDDEN: "true private"}
+        self.api = FakeGitHub({"apache/kafka": True, HIDDEN: False})
+        self.config = os.path.join(self.dir, "..", "people.json")
+        with open(self.config, "w") as f:
+            json.dump({"users": ["alice", "bob"], "repos": ["apache/kafka", HIDDEN], "since": "2026-11-20", "until": "2026-12-31",
+                       "jira": {"apache/kafka": "", HIDDEN: ""}}, f)
+        for target, name, value in ((g, "_request", self.api.request), (g, "TOKEN", "t"), (g, "ensure_quota", lambda *a: None),
+                                    (g, "_wait", lambda s: None), (src, "fetch_json", fake_fetch)):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["gh_activity.py", *args]), contextlib.redirect_stdout(out):
+            g.main()
+        return out.getvalue()
+
+    def read(self, rel):
+        with open(os.path.join(self.dir, rel)) as f:
+            return json.load(f)
+
+    def test_everything_is_collected_and_only_public_things_leave(self):
+        table = self.run_main("--config", self.config, "--cache-push")
+        self.assertIn("alice", table)
+        local = "".join(open(os.path.join(d, f)).read() for d, _, fs in os.walk(self.dir) for f in fs)
+        self.assertIn(SECRET, local)               # 非公開的 repo 照樣在本機評分
+        got = self.uploads[-1]
+        text = "".join(got.values())
+        for word in (SECRET, HIDDEN, "example.com", "the original mail"):
+            self.assertNotIn(word, text)
+        self.assertEqual({k for k in got if k.count("/") and not k.startswith("pr/")},
+                         {"lists/dev@kafka.apache.org/2026-11.json", "lists/dev@kafka.apache.org/2026-12.json", "wiki/KAFKA.json",
+                          "issues/apache__kafka.json", "releases/apache__kafka.json"})
+        # 1. 只被 review 的 PR 也有作者、標題、大小
+        pr = json.loads(got["pr/" + sha("apache/kafka#2")])
+        self.assertNotIn("detail", pr["data"])
+        self.assertEqual([pr["pr"][k] for k in ("author", "title", "additions", "changed_files")], ["carol", "KAFKA-2: hello", 200, 3])
+        # 2. mailing list 和 KIP
+        mails = {m["id"]: m for m in json.loads(got["lists/dev@kafka.apache.org/2026-12.json"])["messages"]}
+        self.assertEqual({k: m["login"] for k, m in mails.items()}, {"m1": "alice", "m2": "bob", "m4": None})
+        self.assertEqual((mails["m1"]["topic"], mails["m1"]["starts_thread"], mails["m1"]["text"]),
+                         ("discuss", True, "I propose this.\n\nask me at (email)"))
+        self.assertEqual((mails["m2"]["vote"], mails["m2"]["text"], mails["m2"]["proposal"]), ("+1 (binding)", "+1 (binding)\n\nThanks", "KIP-9"))
+        self.assertNotIn("text", mails["m4"])
+        self.assertEqual([p["login"] for p in json.loads(got["wiki/KAFKA.json"])["pages"].values()], ["alice"])
+        # 3. 出題，4. 發版
+        issue, = json.loads(got["issues/apache__kafka.json"])["issues"].values()
+        self.assertEqual((issue["opener_login"], issue["closed_by"]["author"]), ("alice", "alice"))
+        self.assertEqual([r["tag"] for r in json.loads(got["releases/apache__kafka.json"])["releases"]], ["v1"])
+        cover = json.loads(got["coverage.json"])
+        self.assertEqual(cover["sources"]["list:dev@kafka.apache.org"]["status"], "ok")
+        self.assertEqual(cover["sources"]["slack"]["status"], "failed")
+
+    def test_second_run_asks_for_nothing_new_about_unchanged_prs(self):
+        first = self.run_main("--config", self.config)
+        n = len(self.api.log)
+        self.assertEqual(self.run_main("--config", self.config), first)
+        again = self.api.log[n:]
+        self.assertFalse([u for u in again if "/pulls/" in u or "/issues/" in u], again)
+
+    def test_sources_that_fail_do_not_break_the_run(self):
+        self.run_main("--config", self.config)
+        before = self.read("lists/dev@kafka.apache.org/2026-12.json")
+        kept = self.read("coverage.json")["sources"]["list:dev@kafka.apache.org"]
+        for broken in (lambda *a: None, lambda *a: {"emails": "?"}, lambda *a: [], mock.Mock(side_effect=ValueError)):
+            with mock.patch.object(src, "fetch_json", broken):
+                self.assertIn("alice", self.run_main("--config", self.config))
+            self.assertEqual(self.read("lists/dev@kafka.apache.org/2026-12.json"), before)
+        with mock.patch.object(src, "fetch_json", lambda *a: None):
+            self.run_main("--config", self.config, "--sources-only")
+        now = self.read("coverage.json")["sources"]
+        self.assertEqual((now["list:dev@kafka.apache.org"]["status"], now["wiki:KAFKA"]["status"]), ("partial", "failed"))
+        self.assertEqual(now["list:dev@kafka.apache.org"]["until"], kept["until"])
+
+    def test_backfill_old_files(self):
+        for repo in ("apache/kafka", HIDDEN):
+            self.pr(repo, 2, {"reviews": [review(repo, 2, "fine", user="bob")]}, old=True)
+        self.pr("apache/kafka", 1, {"issue_comments": [comment("apache/kafka", 1)]}, old=True)
+        self.pr("apache/kafka", 9, {"issue_comments": [comment("apache/kafka", 9)]}, old=True)     # 查不到了
+        self.pr("apache/kafka", 3, {"reviews": []}, old=True)
+        self.api.broken_batches = 1                                                                # 一批太多會逾時，要自己拆小
+        self.run_main("--backfill", "--cache-push")
+        got = self.uploads[-1]
+        self.assertEqual(json.loads(got["pr/" + sha("apache/kafka#2")])["pr"]["author"], "carol")
+        self.assertEqual(self.read("pr/" + sha("apache/kafka#1"))["pr"]["title"], "KAFKA-1: hello")
+        self.assertNotIn(SECRET, "".join(got.values()))
+        found = kudos_candidates.collect(self.dir, ["alice", "bob"], "2026-11-20", "2026-12-31")
+        self.assertEqual(found["bob"]["apache/kafka#2"]["title"], "KAFKA-2: hello")
+        self.assertEqual(found["alice"]["apache/kafka#1"]["authored"]["state"], "merged")
+
+
+class Sources(CacheCase):
+    def test_names(self):
+        p = src.People({"a": ["LIN, CHI-SHIANG"], "b": ["陳小明 Ming Chen"], "c": ["Same Name"], "d": ["Same Name"], "e": ["Eve"]})
+        for name, who in (("Chi-Shiang Lin", "a"), ("ChiShiang Lin", "a"), ("Ming CHEN", "b"), ("陳小明", "b"), ("Same Name", None), ("Eve", None)):
+            self.assertEqual(p.find(name), who, name)
+        self.assertEqual(p.find("whatever", "E"), "e")
+
+    def test_only_public_lists(self):
+        self.assertEqual(src.lists_of(["apache/kafka", "apache/kafka-site", "ray-project/ray"],
+                                      ["users@kafka.apache.org", "private@kafka.apache.org", "security@kafka.apache.org", "dev@evil.example"]),
+                         ["dev@kafka.apache.org", "users@kafka.apache.org"])
+
+    def test_give_up_on_a_dead_site(self):
+        calls = []
+        with mock.patch.object(src.urllib.request, "urlopen", lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(TimeoutError())), \
+                mock.patch.object(src.time, "sleep", lambda s: None):
+            src._fails.clear()
+            for _ in range(50):
+                self.assertIsNone(src.fetch_json("https://dead.example/x"))
+        self.assertEqual(len(calls), src.GIVE_UP)
+
+    def test_votes(self):
+        row = lambda t: (m := src.VOTE.search(src.own_text(t))) and m.group(1) + (m.group(2) or "")
+        for text, vote in (("+1 (binding)\nthanks", "+1(binding)"), ("Hi,\n\n+1 (non-binding)", "+1(non-binding)"), ("-1, the build fails", "-1"),
+                           ("> +1 (binding)\n\nwhy?", None), ("we need +10 more", None), ("*+1* from me", "+1"), ("+0.5", "+0.5")):
+            self.assertEqual(row(text), vote, text)
+
+    @unittest.skipUnless(g.shutil.which("zstd"), "需要 zstd")
+    def test_slack_counts_public_channels_only(self):
+        ch = lambda i, **k: {"id": i, "name": i.lower(), "is_channel": True, "is_private": False, **k}
+        asked = []
+
+        def call(token, method, deadline, **a):
+            asked.append(a.get("channel"))
+            return {"auth.test": {"url": "https://x.slack.com/"},
+                    "users.list": {"members": [{"id": "U1", "name": "alice", "profile": {}}, {"id": "U2", "name": "z", "profile": {"real_name": "Robert Builder"}},
+                                               {"id": "U3", "name": "stranger", "profile": {"real_name": "Some Stranger"}}]},
+                    "conversations.list": {"channels": [ch("C1"), ch("C2", is_private=True), ch("C3", is_ext_shared=True), {"id": "D1", "is_im": True}]},
+                    "conversations.history": {"messages": [{"ts": "1797000000.000100", "user": "U3", "text": SECRET, "reply_count": 3, "latest_reply": "2"},
+                                                           {"ts": "1797000001.000100", "user": "U3", "text": SECRET},
+                                                           {"ts": "1797000002.000100", "user": "U1", "subtype": "channel_join", "text": SECRET}]},
+                    "conversations.replies": {"messages": [{"ts": "1797000000.000100", "user": "U3", "text": SECRET}]
+                                              + [{"ts": str(i), "user": u, "text": SECRET} for i, u in enumerate(("U2", "U2", "U9"))]}}[method]
+        with mock.patch.object(src, "slack_call", call):
+            src.collect_slack(src.Store(self.dir), src.People({"alice": [], "bob": ["Robert Builder"]}), "t", "2026-12-01", "2026-12-31")
+        self.assertEqual({c for c in asked if c}, {"C1"})
+        got = self.push()
+        self.assertEqual(json.loads(got["slack/C1.json"])["threads"],
+                         [{"ts": "1797000000.000100", "date": "2026-12-11", "by": None, "replies": {"bob": 2}, "others": 1, "latest_reply": "2",
+                           "url": "https://x.slack.com/archives/C1/p1797000000000100"}])
+        self.assertNotIn(SECRET, "".join(got.values()))
+
+    @unittest.skipUnless(g.shutil.which("zstd"), "需要 zstd")
+    def test_new_kinds_of_files_are_not_uploaded_unless_they_look_right(self):
+        lst = {"list": "dev@kafka.apache.org", "month": "2026-12", "messages": []}
+        row = {"id": "1", "subject": "s", "name": "n"}
+        self.write("lists/dev@kafka.apache.org/2026-12.json", dict(lst, messages=[row]))
+        for rel, doc in {
+            "lists/private@kafka.apache.org/2026-12.json": dict(lst, list="private@kafka.apache.org"),
+            "lists/dev@kafka.apache.org/2026-11.json": dict(lst, list="private@kafka.apache.org", month="2026-11"),
+            "lists/dev@kafka.apache.org/2026-10.json": dict(lst, month="2026-10", messages=[dict(row, name="a@b.org")]),
+            "lists/dev@kafka.apache.org/2026-09.json": dict(lst, month="2026-09", messages=[dict(row, raw=SECRET)]),
+            "slack/G1.json": {"channel": "x", "id": "G1", "public": False, "threads": []},
+            "slack/C9.json": {"channel": "x", "id": "C9", "public": True, "threads": [{"text": SECRET}]},
+            "wiki/SECRET.json": {"space": "SECRET", "pages": {}},
+            "releases/org__open.json": {"repo": HIDDEN, "releases": []},
+            "coverage.json": {"sources": {}, "notes": SECRET},
+        }.items():
+            self.write(rel, doc)
+        self.assertEqual(list(self.push()), ["lists/dev@kafka.apache.org/2026-12.json"])
 
 
 if __name__ == "__main__":
