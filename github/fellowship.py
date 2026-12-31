@@ -22,6 +22,14 @@ BASE = 2       # 萬 a month
 REPO = "https://github.com/opensource4you/readme"
 DESC = f"TAIONE「AI 開源新勢力」計畫的 fellow，依 track 分組。資料來自公開的提名紀錄，從提名那個月起算 {MONTHS} 個月。"
 
+# open at the newest months, and say so only when there is something to scroll to
+SCROLL = """
+(function(){
+  var box=document.querySelector('.months'); if(!box||box.scrollWidth<=box.clientWidth+1) return;
+  document.getElementById('swipe').hidden=false; box.scrollLeft=box.scrollWidth;
+})();
+"""
+
 
 def number(ym):
     """'2026-10' -> months since year 0, so months can be counted with plain arithmetic"""
@@ -91,12 +99,12 @@ def money(n):
 
 
 def table(name, fellows, cols, now):
-    heads = "".join(f'<th class="mo{" now" if m == now else ""}"{" aria-current=date" if m == now else ""}>{m % 12 + 1}<span> 月</span></th>' for m in cols) or "<th>月份和金額</th>"
+    heads = "".join(f'<th class="mo{" now" if m == now else ""}"{" aria-current=date" if m == now else ""}>{f"<small>{m // 12}</small> " if len(cols) > 12 and (m == cols[0] or m % 12 == 0) else ""}{m % 12 + 1}<span> 月</span></th>' for m in cols) or "<th>月份和金額</th>"
     rows, tracks = [], {}
     for f in fellows:
         tracks.setdefault(f["track"], []).append(f)
     for track, people in sorted(tracks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        rows.append(f'<tr class="track"><th colspan="{2 + (len(cols) or 1)}" scope="rowgroup"><a href="{REPO}/tree/main/fellowship/{esc(track)}" target="_blank" rel="noopener">{esc(track)}</a> <small>{len(people)} 人</small></th></tr>')
+        rows.append(f'<tr class="track"><th colspan="{2 + (len(cols) or 1)}" scope="rowgroup"><span class="stay"><a href="{REPO}/tree/main/fellowship/{esc(track)}" target="_blank" rel="noopener">{esc(track)}</a> <small>{len(people)} 人</small></span></th></tr>')
         for f in sorted(people, key=lambda f: (f["months"][0], f["login"].lower())):
             noms = "".join(f'<div>{esc(n["date"])} <small>{esc(n["by"])}</small></div>' for n in f["nominations"])
             cells = "".join(f'<td class="mo{" now" if m == now else ""}">{money(f["amounts"][m]) if m in f["amounts"] else ""}</td>' for m in cols)
@@ -106,7 +114,7 @@ def table(name, fellows, cols, now):
             rows.append(f'<tr><td class="who"><a href="https://github.com/{esc(f["login"])}" target="_blank" rel="noopener">{esc(f["login"])}</a> '
                         f'<a class="why" href="{esc(f["url"])}" target="_blank" rel="noopener" aria-label="看事蹟：{esc(f["login"])}">看事蹟</a></td>'
                         f'<td class="nom">{noms}</td>{cells}</tr>')
-    return (f'<div class="scroll" tabindex="0" role="region" aria-label="{name}"><table class="fellows"><thead><tr><th>fellow</th><th>提名</th>'
+    return (('<p class="hint" id="swipe" hidden>左右滑可以看其他月份。</p>' if cols else "") + f'<div class="scroll{" months" if cols else ""}" tabindex="0" role="region" aria-label="{name}"><table class="fellows"><thead><tr><th>fellow</th><th>提名</th>'
             f'{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
@@ -116,8 +124,8 @@ def render(fellows, nav, out_name, dispatch, now_dt):
     later = [f for f in fellows if f["months"][0] > now]
     past = [f for f in fellows if f not in current and f not in later]
     listed = sorted(current + later, key=lambda f: f["track"])
-    # the months any of them has, at most six, with this month always among them
-    cols = [m for m in range(min((f["months"][0] for f in listed), default=now), max((f["months"][-1] for f in listed), default=now) + 1) if now - 3 <= m <= now + 2]
+    # every month from the first any of them has to the last; past the screen's width the table scrolls sideways
+    cols = list(range(min((f["months"][0] for f in listed), default=now), max((f["months"][-1] for f in listed), default=now) + 1))
     tracks = len({f["track"] for f in current})
     ending = sum(1 for f in current if now + 1 not in f["months"])
     body = [f'<main id="main" tabindex="-1"><h2 class="big">{now_dt.year} 年 {now_dt.month} 月有 {len(current)} 位 fellow，分在 {tracks} 個 track</h2>'
@@ -132,7 +140,7 @@ def render(fellows, nav, out_name, dispatch, now_dt):
     head = f'''<ul class="notes"><li>格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那個月多 1 萬。<a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 每月 20 號發。</li>
 <li>名單有錯或漏掉，請到 <a href="{REPO}/tree/main/fellowship" target="_blank" rel="noopener">readme 的 fellowship 目錄</a>改，merge 後這頁會跟著更新。</li>
 <li>想知道怎麼加入，看 <a href="{REPO}#fellowshipai-開源新勢力" target="_blank" rel="noopener">計畫說明</a>。</li></ul></div><style>{css}</style>'''
-    return shell("Fellowship", DESC, nav, out_name, head, "".join(body), fresh, now_dt, refresh_link(dispatch), "fellowship.json", {"mode": "open"})
+    return shell("Fellowship", DESC, nav, out_name, head, "".join(body), fresh + SCROLL, now_dt, refresh_link(dispatch), "fellowship.json", {"mode": "open"})
 
 
 def main():
