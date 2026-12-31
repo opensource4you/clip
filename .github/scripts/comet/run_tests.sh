@@ -185,8 +185,9 @@ run_own_group() {
     elif [ "$tree" != "$comet" ]; then
         rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
         # 每組自己一份 Maven repo，同時 install 才不會互相蓋到。maven.repo.local.tail 不能用，flatten plugin 看不懂
+        # libcomet 旁邊還有一個給 CometNativeUdfSuite 用的 libcomet_test_udfs
         mkdir -p "$tree/native/target/release"
-        cp "$comet/native/target/release/"lib*comet* "$tree/native/target/release/" || return 1
+        cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
         cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
         export MAVEN_ARGS="-Dmaven.repo.local=$tree/.clip-m2"
     fi
