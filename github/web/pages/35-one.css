@@ -1,0 +1,3 @@
+.one a,.one button{margin:0 12px 0 0}
+.next{color:var(--info-fg);font-size:13px;margin-top:2px} .next.hot{color:var(--red)}
+.copy{font:inherit;font-size:12px;border:1px solid var(--input-bd);background:var(--input-bg);border-radius:5px;padding:1px 8px;margin-left:6px;cursor:pointer;color:var(--muted)} .copy:hover{color:var(--fg)}

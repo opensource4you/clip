@@ -5,7 +5,6 @@
 # （實測額度每小時 5,000 點：open 約 144 點，三頁全抓約 400 點；每次 run 的用量印在 log 的 "rate limit:" 那行）。
 # 一次性設定：repo Settings -> Pages -> Source 選 "GitHub Actions"。
 #   https://opensource4you.github.io/clip/              成員開的 open PR
-#   https://opensource4you.github.io/clip/me.html       個人頁：輪到我的、在等別人的、等我 review 的（讀其他頁的 JSON，不花額度）
 #   https://opensource4you.github.io/clip/requests.html 等成員 review 的 open PR（GitHub 的 review-requested）
 #   https://opensource4you.github.io/clip/merged.html   最近 30 天 merge 的
 #   https://opensource4you.github.io/clip/reviews.html  最近 30 天 review 過別人的 PR
@@ -71,7 +70,7 @@ jobs:
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
           COMMON=(--people-file people_all.json --no-cache --kudos kudos.json
-                  --nav "我的 PR=me.html" --nav "Open PR=index.html" --nav "等我們 review=requests.html"
+                  --nav "Open PR=index.html" --nav "等我們 review=requests.html"
                   --nav "已 merge=merged.html" --nav "已 review=reviews.html" --nav "GCP 花費=cost.html")
           published() {   # 把線上的那一份抓回來
             for f in "$@"; do curl -fsSL --max-time 30 "$SITE/$f" -o "site/$f" || return 1; done
@@ -85,7 +84,7 @@ jobs:
           }
 
           cp gcp_cost.html site/cost.html
-          cp web/404.html site/404.html
+          cp web/404.html web/me.html site/
           # CSV 有問題時只有費用頁讀不到資料，其他頁照常更新
           python3 gcp_cost_import.py gcp_costs -o site/gcp_costs.json || echo "::error::gcp_costs 的 CSV 讀不進去，費用頁沒有資料"
           page index.html open.json
@@ -109,8 +108,7 @@ jobs:
             [ -s kept.txt ] || date +%s > site/full-build.txt   # 有沿用舊版的，下次再試
           fi
 
-          # 這兩個只用上面的 JSON，不會再問 GitHub
-          python3 community_prs.py "${COMMON[@]}" --me --out site/me.html
+          # 只用上面的 JSON，不會再問 GitHub
           python3 community_feeds.py site
           echo "kept=$(paste -sd ' ' kept.txt 2>/dev/null)" >> "$GITHUB_OUTPUT"
 

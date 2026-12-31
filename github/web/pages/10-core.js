@@ -29,6 +29,7 @@
   // 不分組的時候，按左邊的人就只看他的
   var who='';
   CPRS.filter({name:'who', on:function(){return who;}, label:function(){return who;}, clear:function(){who='';}, test:function(r){return r.dataset.login===who;}});
+  CPRS.who=function(){return who;};
   CPRS.only=function(l){who=who===l?'':l; apply();};   // 空字串是取消
 
   function apply(){
@@ -81,7 +82,8 @@
 
   function pick(v){if(Array.from(sel.options).some(function(o){return o.value===v;})) sel.value=v;}
   if(CPRS.get('repo')) pick(CPRS.get('repo')); else if(!location.search) pick(CPRS.load('repo')||'');
-  q.value=CPRS.get('q'); who=CPRS.get('who');
+  q.value=CPRS.get('q'); who=CPRS.get('who');   // 網址是人打的，大小寫不同也認得
+  if(who) rows.some(function(r){if(r.dataset.login.toLowerCase()===who.toLowerCase()){who=r.dataset.login; return true;}});
   if(CPRS.get('st')){var kv=CPRS.get('st').split(':'); badge={k:kv[0],v:kv[1],label:kv[0]==='todo'?'pending':kv[1].toLowerCase().replace(/_/g,' ')};}
 
   tbody.addEventListener('click',function(ev){

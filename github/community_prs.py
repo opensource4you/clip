@@ -546,10 +546,10 @@ def arrange(prs, role, state):
     return sorted(prs, key=lambda d: d["updated"], reverse=True)
 
 
-def web_assets(ext, group="pages"):
-    """CSS or JS put inside the page, so one HTML file is enough: every web/<group>/*.<ext> in name order."""
+def web_assets(ext):
+    """CSS or JS put inside the page, so one HTML file is enough: every web/pages/*.<ext> in name order."""
     out = []
-    for path in sorted(glob.glob(os.path.join(HERE, "web", group, "*." + ext))):
+    for path in sorted(glob.glob(os.path.join(HERE, "web", "pages", "*." + ext))):
         with open(path, encoding="utf-8") as f:
             out.append(f.read())
     return "".join(out)
@@ -601,24 +601,25 @@ ABOUT = f'''<dialog id="about" aria-labelledby="about-t"><form method="dialog"><
 </dl>
 <h3>小技巧</h3>
 <p>按 <kbd>/</kbd> 直接搜尋，可以打好幾個字，前面加 <code>-</code> 是排除，例如 <code>kafka streams -draft</code>。篩選條件會寫在網址上，複製網址給別人就看到一樣的畫面。</p>
+<p>按名字旁邊的「只看這個人」，每個 PR 會寫下一步該做什麼，也可以複製訊息到 Slack 請人看。</p>
 <h3>給 AI 和程式讀</h3>
 <p>請 AI 掃 PR 時給它 <a href="llms.txt">llms.txt</a>，裡面有每個專案的精簡清單和 JSON，不用讀整個網頁。</p>
 </dialog>'''
 
 
-def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed="", conf=None, css="", page=""):
+def shell(title, desc, nav, out_name, head, body, scripts, now, refresh="", feed="", conf=None):
     """The frame every generated page shares."""
     og = f'<meta property="og:title" content="{esc(title)} · {SITE_NAME}"><meta property="og:description" content="{esc(desc)}"><meta property="og:type" content="website"><meta property="og:site_name" content="{SITE_NAME}">'
     with open(os.path.join(HERE, "web", "shell.js"), encoding="utf-8") as f:
         shell_js = f.read()
     conf_json = json.dumps(conf or {}, ensure_ascii=False).replace("</", "<\\/")
     alt = f'<link rel="alternate" type="application/json" href="{esc(feed)}">' if feed else ""
-    return f'''<!doctype html><html lang="zh-Hant"{f' class="{page}"' if page else ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} · {SITE_NAME}</title>
+    return f'''<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{esc(title)} · {SITE_NAME}</title>
 <meta name="description" content="{esc(desc)}">{og}{alt}
 <link rel="icon" href="{ICON}">
 <script>try{{var t=localStorage.getItem('cprs.theme');if(t)document.documentElement.setAttribute('data-theme',t);}}catch(e){{}}</script>
 <style>
-{web_assets("css")}{css}</style></head><body>
+{web_assets("css")}</style></head><body>
 <a class="skip" href="#main">跳到內容</a>
 <div class="layout">
 <aside class="side"><div class="head">
@@ -691,12 +692,11 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
                       ((name, sum(project_of(r) == name for r in listed)) for name in PROJECTS) if n > 1)
     options += "".join(f'<option value="{e(r)}">{e(r)}{"" if counts.get(r) else " (0)"}</option>' for r in listed)
 
-    personal = next((href for _, href in nav or [] if os.path.basename(href) == "me.html"), "")
     body = []
     for login, prs in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0].lower())):
         if not prs:
             continue
-        link = f'<a class="own-page" href="{personal}?u={e(login)}">個人頁</a>' if personal else ""
+        link = f'<a class="own-page" href="?view=queue&amp;who={e(login)}">只看這個人</a>'
         body.append(
             f'<tr class="grp" id="u-{e(login)}" data-login="{e(login)}"><td colspan="7">'
             f'{user_link(login)} <small></small> <span class="gstat"></span>{link}</td></tr>')
@@ -732,15 +732,6 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
     conf = {"mode": mode, "role": role, "tabs": tabs, "toggles": toggles, "waitDays": WAIT_DAYS, "sleepDays": SLEEP_DAYS, "counted": counted,
             "projects": {name: {k: v for k, v in p.items() if k != "repos"} for name, p in PROJECTS.items()}, "mentors": MENTOR_URL}
     return shell(title, desc, nav, out_name, head, main, web_assets("js"), taipei_now(), refresh_link(dispatch), feed, conf), groups
-
-
-def render_me(nav, out_name, people, kudos=None):
-    """The personal page: picks one member, then puts together what the other pages' JSON says about them."""
-    main = '''<main id="main" tabindex="-1"><form id="pick"><label for="who">GitHub 帳號</label><input id="who" list="people" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 m1a2st"><datalist id="people">%s</datalist><button type="submit">看</button></form>
-<div id="me"></div></main>''' % "".join(f'<option value="{esc(p)}">' for p in people)
-    desc = "選自己的 GitHub 帳號，就看到哪些 PR 輪到你、哪些在等別人、誰在等你 review。會記住你選的帳號，網址可以直接傳給 mentor。"
-    conf = {"people": people, "kudos": kudos or {}, "sleepDays": SLEEP_DAYS}
-    return shell("我的 PR", desc, nav, out_name, "</div>", main, web_assets("js", "me"), taipei_now(), conf=conf, css=web_assets("css", "me"), page="me")
 
 
 def feed_json(groups, title, since):
@@ -810,7 +801,7 @@ def row_html(d, role, mode):
             "since": d["since"], "stale": int(d["stale"]), "conflict": int(d["conflict"]), "days": days,
             "created": d["created"], "at": d.get("reviewed") or d["merged"] or d["updated"],
             "size": (d["additions"] or 0) + (d["deletions"] or 0), "first": int(d["first"]), "member": int(d["member"]), "noise": noise,
-            "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)),
+            "next": d.get("next", ""), "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)),
             "text": " ".join(ftext + d["labels"][SMALL_LABELS:])}   # 搜尋用，畫面上看不到或寫法不同的字
     attrs = " ".join(f'data-{k}="{e(v)}"' for k, v in data.items() if v not in ("", 0) or k == "days")
     repo = d["repo"].split("/")[-1]
@@ -886,8 +877,6 @@ def main():
     ap.add_argument("--max-age", type=int, default=0, metavar="MIN",
                     help="reuse cached results younger than MIN minutes (0 = always fetch)")
     ap.add_argument("--json", metavar="FILE", help="also write what the page shows as JSON")
-    ap.add_argument("--me", action="store_true",
-                    help="write the personal page instead; it reads the JSON of the other pages, so nothing is fetched")
     ap.add_argument("--kudos", metavar="FILE",
                     help="kudos.json; show one random line from it in a card under the people table")
     args = ap.parse_args()
@@ -897,15 +886,6 @@ def main():
         sys.exit("no people found")
 
     nav = [tuple(n.split("=", 1)) for n in (args.nav or []) if "=" in n]
-    if args.me:
-        kudos = {}
-        if args.kudos:
-            with open(args.kudos, encoding="utf-8") as f:
-                kudos = json.load(f)
-        with open(args.out, "w", encoding="utf-8") as f:
-            f.write(render_me(nav, args.out, sorted(people, key=str.lower), kudos))
-        print(f"personal page for {len(people)} people -> {args.out}")
-        return
 
     # One cache file per query shape, so kafka-only and all-repos runs don't evict each other.
     key = {"people": sorted(p.lower() for p in people), "repos": sorted(repos),
