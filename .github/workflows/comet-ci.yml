@@ -19,8 +19,6 @@ on:
         default: main
       suite:
         description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
-        type: choice
-        options: [all, rust, comet, spark, iceberg, tpc, checks]
         default: all
 
 permissions:
@@ -29,13 +27,13 @@ permissions:
 jobs:
   comet:
     # GARM scale set 的名字，不是 label
-    runs-on: comet-ci-gcp
-    timeout-minutes: 240
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
-      PARALLEL: 12
+      PARALLEL: 2
     steps:
       - name: Validate inputs
         run: |
@@ -46,6 +44,7 @@ jobs:
       # 測試在容器裡跑，環境跟 comet/test-comet.sh 一樣，不受 VM 的 Ubuntu 版本影響（26.04 的 Python 3.14 會讓 Spark 的測試失敗）
       - name: Install tools
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h .
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git podman python3-yaml
 
@@ -81,7 +80,7 @@ jobs:
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
           # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
           sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
-            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 6144 ))m" -l "$PWD/logs" -w "$PWD/work" "$PWD/comet"
+            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$PWD/work" "$PWD/comet"
 
       - name: Summary
         if: always()
