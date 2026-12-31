@@ -4,7 +4,7 @@
   function ago(){
     var m=Math.max(0,Math.round((Date.now()-at)/60000));
     t.textContent=(m<1?'剛剛':m<60?m+' 分鐘前':m<2880?Math.floor(m/60)+' 小時前':Math.floor(m/1440)+' 天前')+'更新（'+abs.slice(5)+'）'; t.title='台北時間 '+abs;
-    var old=document.getElementById('stale'), limit=CPRS.mode==='open'?180:360;   // 已 merge 和看過的每 2 小時才重抓
+    var old=document.getElementById('stale'), limit=CPRS.mode==='open'?720:840;   // GitHub 的排程一天約 4 次，隔 11 小時還算正常；已 merge 和看過的每 2 小時才重抓
     if(m>=limit&&!old) document.getElementById('main').insertAdjacentHTML('afterbegin','<div id="stale" role="status">這頁超過 '+Math.floor(m/60)+' 小時沒更新了，看到的可能是舊的。通常是 GitHub Actions 排隊或失敗，可以<a href="https://github.com/opensource4you/clip/actions/workflows/community-prs.yml" target="_blank" rel="noopener">到這裡看</a>。</div>');
   }
   ago(); setInterval(ago,60000);

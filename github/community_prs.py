@@ -433,7 +433,7 @@ VERDICT = {"APPROVED": ("✓ approved", "mv-ok", "approved"),
 
 SITE_NAME = "源來適你 Dashboard"   # 每一頁左上角的網站名，gcp_cost.html 也有寫
 SITE_URL = "https://opensource4you.github.io/clip/"
-SITE_ABOUT = "源來適你社群的成員在各個開源專案開了哪些 PR、哪些在等 review，每 30 分鐘更新一次。"
+SITE_ABOUT = "源來適你社群的成員在各個開源專案開了哪些 PR、哪些在等 review，每天更新幾次。"
 JOIN_URL = "https://github.com/opensource4you/readme/issues/new?template=join.yml"
 SLACK_URL = "https://opensource4you.tw/slack/join"
 MENTOR_URL = "https://github.com/opensource4you/readme#比較熱鬧的專案"

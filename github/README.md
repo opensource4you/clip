@@ -2,8 +2,8 @@
 
 ## 源來適你 Dashboard
 
-網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 每 30 分鐘產生一次。推到 main 也會立刻重做。
-GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸發下一次。
+網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 產生。推到 main 會立刻重做。
+GitHub 的排程常被跳過，實測一天只跑約 4 次。急的時候到 Actions 的 `community-prs` 按 Run workflow。
 
 | 檔案 | 做什麼 |
 | --- | --- |
@@ -33,7 +33,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | 搜尋 | `?q=streams -draft` |
 | 只看一個人 | `?view=queue&who=m1a2st`，會寫每個 PR 的下一步 |
 
-某一頁這次做不出來時，會先沿用線上的舊版，其他頁照常更新，run 最後會變紅。網頁超過 3 小時沒更新時，頁面上會自己說。
+某一頁這次做不出來時，會先沿用線上的舊版，其他頁照常更新，run 最後會變紅。網頁超過 12 小時沒更新時，頁面上會自己說。
 
 ## kudos.json
 
