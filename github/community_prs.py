@@ -721,7 +721,7 @@ def render(result, repos, state, since, dispatch=None, nav=None, out_name="", ro
 
     sumcols = ('<th data-k="ap" title="目前的結論是 approve 的 PR">approved</th><th data-k="rp" title="幾個不同的 repo">repo</th>' if revmode else
                f'<th data-k="nr" title="還沒有任何人 review">no review</th><th data-k="st" title="{WAIT_DAYS} 天以上沒有進展">≥{WAIT_DAYS} 天</th>' if openmode else
-               '<th data-k="rp" title="幾個不同的 repo">repo</th><th data-k="ad" title="從開 PR 到 merge 平均幾天">平均天數</th>')
+               '<th data-k="rp" title="幾個不同的 repo">repo</th>')
     # dropdown lists every configured repo; ones without PRs in this page are marked.
     # Private repos never have PRs here (the token can't read them), so they are left out.
     counts = {}
@@ -843,12 +843,12 @@ def row_html(d, role, mode):
         sub.append(f'<span class="lbl" title="{e("、".join(labels[SMALL_LABELS:]))}">+{len(labels) - SMALL_LABELS}</span>')
     noise = "" if role != "requested" else "bot" if d["bot"] else "old" if days_ago(d["updated"]) >= SLEEP_DAYS else ""
     data = {"login": d["login"], "repo": d["repo"], "proj": d["project"], "status": d["status"], "turn": d["turn"],
-            "since": d["since"], "stale": int(d["stale"]), "conflict": int(d["conflict"]), "days": days,
+            "since": d["since"], "stale": int(d["stale"]), "conflict": int(d["conflict"]),
             "created": d["created"], "at": d.get("reviewed") or d["merged"] or d["updated"],
             "size": (d["additions"] or 0) + (d["deletions"] or 0), "first": int(d["first"]), "member": int(d["member"]), "noise": noise,
             "next": d.get("next", ""), "mine": d.get("verdict", ""), "todo": int(d.get("pending", False)), "again": int(bool(d.get("again"))),
             "text": " ".join(ftext + d["labels"][SMALL_LABELS:])}   # 搜尋用，畫面上看不到或寫法不同的字
-    attrs = " ".join(f'data-{k}="{e(v)}"' for k, v in data.items() if v not in ("", 0) or k == "days")
+    attrs = " ".join(f'data-{k}="{e(v)}"' for k, v in data.items() if v not in ("", 0))
     repo = d["repo"].split("/")[-1]
     return (f'<tr class="pr" {attrs}><td class="repo" title="{e(d["repo"])}">{e(repo)}</td>'
             f'<td class="num"><a href="{e(d["url"])}" target="_blank" rel="noopener" tabindex="-1">#{d["number"]}</a></td>'

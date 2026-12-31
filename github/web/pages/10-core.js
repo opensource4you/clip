@@ -41,10 +41,10 @@
       r.ok=!fails.length; if(fails.length<2) (facet[fails.length?fails[0].name:'']=facet[fails.length?fails[0].name:'']||[]).push(r);
       r.hidden=!r.ok; if(!r.ok) return;
       shown++; seen.add(r.url);
-      var d=r.dataset, p=per[d.login]||(per[d.login]={n:0,nr:0,st:0,cf:0,ap:0,cr:0,days:0,repos:{}});
+      var d=r.dataset, p=per[d.login]||(per[d.login]={n:0,nr:0,st:0,cf:0,ap:0,cr:0,repos:{}});
       p.n++; if(d.status==='no review') p.nr++; if(d.stale) p.st++; if(d.conflict) p.cf++;
       if(d.mine==='APPROVED') p.ap++; if(d.mine==='CHANGES_REQUESTED') p.cr++;
-      p.days+=(+d.days||0); p.repos[d.repo]=1;
+      p.repos[d.repo]=1;
     });
     CPRS.facet=function(name){return (facet['']||[]).concat(facet[name]||[]);};
     groups.forEach(function(g){
@@ -54,9 +54,9 @@
         ?(p.ap?'<b class="ap">'+p.ap+' approved</b>':'')+(p.cr?'<b class="cr">'+p.cr+' changes requested</b>':'')
         :MODE==='open'
         ?(p.nr?'<b class="nr">'+p.nr+' no review</b>':'')+(p.st?'<b class="sl">'+p.st+' 個超過 '+CPRS.waitDays+' 天</b>':'')+(p.cf?'<b class="cf">'+p.cf+' conflict</b>':'')
-        :'<b>平均 '+Math.round(p.days/p.n)+' 天 merge</b>';
+        :'';
     });
-    Object.keys(per).forEach(function(l){var p=per[l]; p.rp=Object.keys(p.repos).length; p.ad=Math.round(p.days/p.n);});
+    Object.keys(per).forEach(function(l){var p=per[l]; p.rp=Object.keys(p.repos).length;});
     var me=CPRS.load('me'), logins=Object.keys(per).sort(function(a,b){
       if(a===me||b===me) return a===me?-1:1;
       var d=sortKey==='login'?0:per[a][sortKey]-per[b][sortKey], n=a.toLowerCase().localeCompare(b.toLowerCase());
@@ -65,7 +65,7 @@
     ths.forEach(function(t){if(t.dataset.k===sortKey) t.setAttribute('aria-sort',sortAsc?'ascending':'descending'); else t.removeAttribute('aria-sort');});
     sum.innerHTML=logins.map(function(l){var p=per[l];
       var c=MODE==='review'?'<td>'+(p.ap||'')+'</td><td class="rp">'+p.rp+'</td>'
-           :MODE==='open'?'<td>'+(p.nr||'')+'</td><td>'+(p.st||'')+'</td>':'<td class="rp">'+p.rp+'</td><td>'+p.ad+'d</td>';
+           :MODE==='open'?'<td>'+(p.nr||'')+'</td><td>'+(p.st||'')+'</td>':'<td class="rp">'+p.rp+'</td>';
       return '<tr data-login="'+l+'"><td><a href="#u-'+l+'">'+l+'</a>'+(l===me?'（你）':'')+'</td><td>'+p.n+'</td>'+c+'</tr>';}).join('');
     cnt.textContent=seen.size+CPRS.counted+logins.length+' 人';
     document.body.classList.toggle('onerepo',sel.value.indexOf('/')>0);
