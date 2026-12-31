@@ -5,8 +5,8 @@
 
 Everything comes from the public nomination files in opensource4you/readme, fellowship/<track>/<github-id>.md:
 the date, who nominated, and the suggested level. Whether and when TAIONE paid is not recorded there, so the
-page only speaks of nominations. A nomination counts for MONTHS months from the month it is dated;
-an extra for one month (加發) adds no months.
+page only speaks of nominations. A nomination counts for MONTHS months from the month it is dated, at BASE
+a month. Level 3 萬 and a later 加發 1 萬 are the same thing, written two ways: that month gets the extra.
 """
 import argparse
 import glob
@@ -18,6 +18,7 @@ import sys
 from community_prs import HERE, dispatch_target, esc, refresh_link, shell, taipei_now
 
 MONTHS = 3
+BASE = 2       # 萬 a month
 REPO = "https://github.com/opensource4you/readme"
 DESC = f"TAIONE「AI 開源新勢力」計畫的 fellow，依 track 分組。資料來自公開的提名紀錄，從提名那個月起算 {MONTHS} 個月。"
 
@@ -25,6 +26,10 @@ DESC = f"TAIONE「AI 開源新勢力」計畫的 fellow，依 track 分組。資
 def number(ym):
     """'2026-10' -> months since year 0, so months can be counted with plain arithmetic"""
     return int(ym[:4]) * 12 + int(ym[5:7]) - 1
+
+
+def ym(m):
+    return f"{m // 12}-{m % 12 + 1:02d}"
 
 
 def label(m, year=True):
@@ -55,11 +60,18 @@ def load(root):
             continue
         with open(path, encoding="utf-8") as f:
             noms = parse(f.read())
-        months = sorted({number(n["date"]) + i for n in noms if "level" in n for i in range(MONTHS)})
-        if not months:
+        amounts = {}      # {month: 萬}
+        for n in noms:
+            for i in range(MONTHS if "level" in n else 0):
+                amounts[number(n["date"]) + i] = min(n["level"], BASE)
+        for n in noms:    # after every base amount is in place
+            extra = n["extra"] if "extra" in n else n["level"] - BASE
+            if extra > 0:
+                amounts[number(n["date"])] = amounts.get(number(n["date"]), 0) + extra
+        if not amounts:
             print(f"::warning::{track}/{login}.md: no nomination with a date and a level", file=sys.stderr)
             continue
-        fellows.append({"login": login, "track": track, "url": f"{REPO}/blob/main/fellowship/{track}/{login}.md", "nominations": noms, "months": months})
+        fellows.append({"login": login, "track": track, "url": f"{REPO}/blob/main/fellowship/{track}/{login}.md", "nominations": noms, "months": sorted(amounts), "amounts": amounts})
     return fellows
 
 
@@ -74,23 +86,27 @@ def spans(months):
     return "、".join(label(a) + ("" if a == b else f" 到 {label(b, a // 12 != b // 12)}") + " 月" for a, b in runs)
 
 
+def money(n):
+    return f'<b class="amt{" more" if n > BASE else ""}">{n} 萬</b>'
+
+
 def table(name, fellows, cols, now):
-    heads = "".join(f'<th class="mo{" now" if m == now else ""}"{" aria-current=date" if m == now else ""}>{m % 12 + 1}<span> 月</span></th>' for m in cols) or "<th>資助月份</th>"
+    heads = "".join(f'<th class="mo{" now" if m == now else ""}"{" aria-current=date" if m == now else ""}>{m % 12 + 1}<span> 月</span></th>' for m in cols) or "<th>月份和金額</th>"
     rows, tracks = [], {}
     for f in fellows:
         tracks.setdefault(f["track"], []).append(f)
     for track, people in sorted(tracks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        rows.append(f'<tr class="track"><th colspan="{4 + (len(cols) or 1) - 1}" scope="rowgroup"><a href="{REPO}/tree/main/fellowship/{esc(track)}" target="_blank" rel="noopener">{esc(track)}</a> <small>{len(people)} 人</small></th></tr>')
+        rows.append(f'<tr class="track"><th colspan="{2 + (len(cols) or 1)}" scope="rowgroup"><a href="{REPO}/tree/main/fellowship/{esc(track)}" target="_blank" rel="noopener">{esc(track)}</a> <small>{len(people)} 人</small></th></tr>')
         for f in sorted(people, key=lambda f: (f["months"][0], f["login"].lower())):
-            levels = "".join(f'<div><b>{n["level"]} 萬</b> <small>{esc(n["date"])}</small></div>' if "level" in n else
-                             f'<div class="extra">當月加發 {n["extra"]} 萬 <small>{esc(n["date"])}</small></div>' for n in f["nominations"])
-            period = "<td>" + spans(f["months"]) + "</td>"
-            by = "、".join(dict.fromkeys(n["by"] for n in f["nominations"] if n["by"]))
-            cells = "".join(f'<td class="mo{" now" if m == now else ""}">' + (f'<i class="on" role="img" aria-label="{label(m)} 月有"></i>' if m in f["months"] else "") + "</td>" for m in cols)
+            noms = "".join(f'<div>{esc(n["date"])} <small>{esc(n["by"])}</small></div>' for n in f["nominations"])
+            cells = "".join(f'<td class="mo{" now" if m == now else ""}">{money(f["amounts"][m]) if m in f["amounts"] else ""}</td>' for m in cols)
+            if not cols:
+                more = "、".join(f"{m % 12 + 1} 月 {f['amounts'][m]} 萬" for m in f["months"] if f["amounts"][m] > BASE)
+                cells = f'<td>{spans(f["months"])}，每月 {min(f["amounts"].values())} 萬{f"（{more}）" if more else ""}</td>'
             rows.append(f'<tr><td class="who"><a href="https://github.com/{esc(f["login"])}" target="_blank" rel="noopener">{esc(f["login"])}</a> '
                         f'<a class="why" href="{esc(f["url"])}" target="_blank" rel="noopener" aria-label="看事蹟：{esc(f["login"])}">看事蹟</a></td>'
-                        f'<td class="lv">{levels}</td><td class="by">{esc(by)}</td>{cells or period}</tr>')
-    return (f'<div class="scroll" tabindex="0" role="region" aria-label="{name}"><table class="fellows"><thead><tr><th>fellow</th><th>建議等級</th><th>提名人</th>'
+                        f'<td class="nom">{noms}</td>{cells}</tr>')
+    return (f'<div class="scroll" tabindex="0" role="region" aria-label="{name}"><table class="fellows"><thead><tr><th>fellow</th><th>提名</th>'
             f'{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
@@ -113,7 +129,7 @@ def render(fellows, nav, out_name, dispatch, now_dt):
         css = f.read()
     with open(os.path.join(HERE, "web", "pages", "60-fresh.js"), encoding="utf-8") as f:
         fresh = f.read()
-    head = f'''<ul class="notes"><li>「建議等級」是 track lead 提名時寫的金額。有沒有發、什麼時候發由 <a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 決定，這裡看不到。</li>
+    head = f'''<ul class="notes"><li>格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那個月多 1 萬。有沒有發、什麼時候發由 <a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 決定，這裡看不到。</li>
 <li>名單有錯或漏掉，請到 <a href="{REPO}/tree/main/fellowship" target="_blank" rel="noopener">readme 的 fellowship 目錄</a>改，merge 後這頁會跟著更新。</li>
 <li>想知道怎麼加入，看 <a href="{REPO}#fellowshipai-開源新勢力" target="_blank" rel="noopener">計畫說明</a>。</li></ul></div><style>{css}</style>'''
     return shell("Fellowship", DESC, nav, out_name, head, "".join(body), fresh, now_dt, refresh_link(dispatch), "fellowship.json", {"mode": "open"})
@@ -135,7 +151,7 @@ def main():
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(page)
     if args.json:
-        items = [{**f, "months": [f"{m // 12}-{m % 12 + 1:02d}" for m in f["months"]]} for f in fellows]
+        items = [{**f, "months": [ym(m) for m in f["months"]], "amounts": {ym(m): f["amounts"][m] for m in f["months"]}} for f in fellows]
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump({"page": "Fellowship", "generated": now.isoformat(timespec="seconds"), "items": items}, f, ensure_ascii=False, separators=(",", ":"))
     print(f"{len(fellows)} fellows -> {args.out}")
