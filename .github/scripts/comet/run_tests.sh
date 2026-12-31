@@ -132,7 +132,8 @@ fi
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
 # 對不到兩個地方表示它改過了，要回來看這裡。
 # local-ci.sh 的 Iceberg 準備時不編譯，會變成每組各自下載和編譯一次，所以在這裡先編譯好，工作寫在 CLIP_GRADLE。
-# 另外加一個 comet：把 Comet 和它的測試編譯好，用自己的 Maven repo，因為 sbt 和 Gradle 用的那份後面會被清理
+# 另外加一個 comet：把 Comet 和它的測試編譯好，用自己的 Maven repo，因為 sbt 和 Gradle 用的那份後面會被清理。
+# Iceberg 和 Spark 準備時不再重新編譯 Comet，見 reuse_comet.sh
 prepare_sh="$comet/dev/.clip-local-ci-prepare.sh"
 # shellcheck disable=SC2016  # 寫進複製的那份，執行時才展開
 sed '/^ *ok "prepare took /a\    if [ -n "${CLIP_GRADLE:-}" ]; then target=prepare; gradlew ${CLIP_GRADLE//@/${SPARK}_$SCALA}; fi; exit 0' "$comet/dev/local-ci.sh" > "$prepare_sh"
@@ -145,8 +146,13 @@ sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
   setup_jdk 17; build_native; export MAVEN_ARGS=\"-Dmaven.repo.local=$work/m2\"\\
   install_comet $maven_opts; exit 0\\
-fi" "$prepare_sh"
-grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || { echo "::error::dev/local-ci.sh 的結尾跟預期的不一樣，要更新 run_tests.sh"; exit 1; }
+fi\\
+. \"$here/reuse_comet.sh\"" "$prepare_sh"
+if ! grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || ! grep -q '^install_comet() {$' "$prepare_sh"; then
+    echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
+    exit 1
+fi
+export CLIP_M2="$work/m2"
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
 download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|npm (ERR|error) network|scalafix download failed|status code:? (429|5[0-9][0-9])'
@@ -158,27 +164,10 @@ prepare() {
         grep -qE "$download_failed" "$log" || break
         sleep $(( attempt * 20 ))
     done
-    echo "::error::準備 $1 失敗，還沒開始測試"
+    echo "::error::準備 $1 失敗"
     printf 'prepare-%s\tfailed\t0\n' "$1" >> "$out/status.tsv"
     exit 1
 }
-
-# Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
-[ ${#comet_groups[@]} -eq 0 ] || prepare comet
-if [ ${#iceberg_groups[@]} -gt 0 ]; then
-    m=:iceberg-spark:iceberg-spark
-    export CLIP_GRADLE=""
-    for g in "${iceberg_groups[@]}"; do
-        case "$g" in
-            iceberg-shard-*) CLIP_GRADLE+=" $m-@:testClasses" ;;
-            iceberg-extensions) CLIP_GRADLE+=" $m-extensions-@:testClasses" ;;
-            iceberg-runtime) CLIP_GRADLE+=" $m-runtime-@:integrationClasses $m-runtime-@:shadowJar" ;;
-        esac
-    done
-    prepare iceberg
-    unset CLIP_GRADLE
-fi
-[ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
 
 # --- 測試 -------------------------------------------------------------------
 
@@ -274,25 +263,35 @@ run_group() {
     say "$name $([ $result = passed ] && echo ✅ 通過 || echo ❌ 失敗)，$(( (SECONDS - start + 30) / 60 )) 分鐘"
 }
 
-echo test > "$work/phase"
-say "開始測試，同時跑 $parallel 組，共 ${#groups[@]} 組: ${groups[*]}"
-echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
+# --- 排程 -------------------------------------------------------------------
+
 # 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
 # sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
 slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
 declare -A running=() slice_of=()
 load=()
 for (( i = 0; i < slices; i++ )); do load[i]=0; done
-for g in "${groups[@]}"; do
+
+# 等到有一組跑完。準備的工作在背景時也算，它的 pid 在 rest_pid
+wait_one() {
+    local done_pid slice
     # usage 也是背景工作，不能用不帶參數的 wait -n
-    while [ "${#running[@]}" -ge "$parallel" ]; do
-        wait -n -p done_pid "${!running[@]}"
-        unset "running[$done_pid]"
-        slice=${slice_of[$done_pid]:-0}
-        [ "$slices" -eq 0 ] || load[slice]=$(( load[slice] - 1 ))
-    done
+    wait -n -p done_pid "${!running[@]}" ${rest_pid:+"$rest_pid"}
+    local code=$?
+    if [ "$done_pid" = "${rest_pid:-}" ]; then
+        # 準備失敗就整個停掉，其他組不用跑完
+        [ "$code" -eq 0 ] || exit 1
+        rest_pid=""
+        return
+    fi
+    unset "running[$done_pid]"
+    slice=${slice_of[$done_pid]:-0}
+    [ "$slices" -eq 0 ] || load[slice]=$(( load[slice] - 1 ))
+}
+
+start_group() {
+    local g=$1 i slice=0
     # 放到目前最少組在用的那 8 核
-    slice=0
     for (( i = 1; i < slices; i++ )); do [ "${load[i]}" -ge "${load[slice]}" ] || slice=$i; done
     (
         [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 8 ))-$(( slice * 8 + 7 ))" "$BASHPID" > /dev/null
@@ -300,8 +299,57 @@ for g in "${groups[@]}"; do
     ) &
     running[$!]=$g
     [ "$slices" -eq 0 ] || { slice_of[$!]=$slice; load[slice]=$(( load[slice] + 1 )); }
+}
+
+# --- 開始 -------------------------------------------------------------------
+
+[ "${#comet_groups[@]}${#iceberg_groups[@]}${#spark_groups[@]}" = 000 ] || prepare comet
+
+# Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
+prepare_rest() {
+    local g m=:iceberg-spark:iceberg-spark
+    if [ ${#iceberg_groups[@]} -gt 0 ]; then
+        export CLIP_GRADLE=""
+        for g in "${iceberg_groups[@]}"; do
+            case "$g" in
+                iceberg-shard-*) CLIP_GRADLE+=" $m-@:testClasses" ;;
+                iceberg-extensions) CLIP_GRADLE+=" $m-extensions-@:testClasses" ;;
+                iceberg-runtime) CLIP_GRADLE+=" $m-runtime-@:integrationClasses $m-runtime-@:shadowJar" ;;
+            esac
+        done
+        prepare iceberg
+        unset CLIP_GRADLE
+    fi
+    [ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
+}
+
+echo "共 ${#groups[@]} 組，最多同時跑 $parallel 組: ${groups[*]}"
+echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
+rest_pid=""
+later=("${groups[@]}")
+if [ "$slices" -gt 0 ]; then
+    # 準備 Iceberg 和 Spark 時大部分的核心閒著，不需要它們的組先開始，留三分之一的位置給編譯
+    later=()
+    prepare_rest & rest_pid=$!
+    for g in "${groups[@]}"; do
+        [ -n "${kind[$g]:-}" ] || { later+=("$g"); continue; }
+        while [ -n "$rest_pid" ] && [ "${#running[@]}" -ge $(( (parallel * 2 + 2) / 3 )) ]; do wait_one; done
+        [ -n "$rest_pid" ] || { later+=("$g"); continue; }
+        [ "${#running[@]}" -gt 0 ] || say "不用等 Iceberg 和 Spark 的組先開始"
+        start_group "$g"
+    done
+    while [ -n "$rest_pid" ]; do wait_one; done
+else
+    prepare_rest
+fi
+
+echo test > "$work/phase"
+say "準備好了，開始跑其他 ${#later[@]} 組"
+for g in "${later[@]}"; do
+    while [ "${#running[@]}" -ge "$parallel" ]; do wait_one; done
+    start_group "$g"
 done
-wait "${!running[@]}"
+[ "${#running[@]}" -eq 0 ] || wait "${!running[@]}"
 echo collect > "$work/phase"
 
 [ "$(wc -l < "$out/status.tsv")" -eq ${#groups[@]} ] && ! grep -q '	failed	' "$out/status.tsv"
