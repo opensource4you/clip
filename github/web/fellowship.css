@@ -1,0 +1,7 @@
+/* 只有 Fellowship 頁用 */
+body{max-width:1400px} main{padding-bottom:60px} .notes{margin:0;padding-left:18px;color:var(--muted);font-size:13px} .notes li{margin:0 0 6px}
+.big{font-size:18px;margin:0 0 6px} .scroll+.big{margin-top:32px} .hint{margin:0 0 10px;color:var(--muted)} .scroll{overflow-x:auto}
+.fellows small{color:var(--muted);font-weight:400} .fellows td{vertical-align:middle} .track th{background:var(--grp);font-size:15px;box-shadow:inset 4px 0 0 var(--link);padding-left:14px}
+.who{white-space:nowrap;padding-left:14px} .who a:first-child{font-weight:600} .why{font-size:12px;margin-left:8px} .lv,.by{white-space:nowrap} .extra{color:var(--ok-fg)} .extra small{color:var(--muted)}
+.fellows .mo{text-align:center;width:64px;white-space:nowrap;padding:6px 0} .mo.now{background:var(--info-bg);color:var(--info-fg)} .mo .on{display:block;height:14px;background:var(--link);opacity:.55} .mo.now .on{opacity:1}
+@media (max-width:700px){.fellows .mo{width:26px;font-size:12px} .mo span,.by,.fellows thead th:nth-child(3){display:none} .why{display:block;margin:2px 0 0} .lv small{display:block}}

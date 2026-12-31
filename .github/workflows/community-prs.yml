@@ -8,6 +8,7 @@
 #   https://opensource4you.github.io/clip/requests.html Review 頁「該看的」：指定成員 review 的，和他們看過後作者又有更新的
 #   https://opensource4you.github.io/clip/merged.html   最近 30 天 merge 的
 #   https://opensource4you.github.io/clip/reviews.html  Review 頁「看過的」：最近 30 天 review 過別人的 PR
+#   https://opensource4you.github.io/clip/fellowship.html 現在的 fellow，讀 opensource4you/readme 的提名紀錄（fellowship.py）
 #   https://opensource4you.github.io/clip/cost.html     GCP 每月費用，把帳單報表的 CSV 放進 github/gcp_costs/ 就會更新（見 gcp_cost_import.py）
 #   https://opensource4you.github.io/clip/llms.txt      給 AI 讀的：每個專案的精簡清單和 JSON（community_feeds.py）
 # 每一頁的右下角都會隨機顯示 github/kudos.json 裡的一句稱讚（每週更新，見 github/README.md）。
@@ -28,6 +29,7 @@ on:
     paths:
       - github/community_prs.py
       - github/community_feeds.py
+      - github/fellowship.py
       - github/projects.json
       - github/web/**
       - github/people_all.json
@@ -69,25 +71,33 @@ jobs:
         run: |
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
-          COMMON=(--people-file people_all.json --no-cache --kudos kudos.json
-                  --nav "Open PR=index.html" --nav "Review=requests.html"
-                  --nav "已 merge=merged.html" --nav "GCP 花費=cost.html"
+          NAV=(--nav "Open PR=index.html" --nav "Review=requests.html" --nav "已 merge=merged.html"
+               --nav "Fellowship=fellowship.html" --nav "GCP 花費=cost.html")
+          COMMON=(--people-file people_all.json --no-cache --kudos kudos.json "${NAV[@]}"
                   --side "該看的=requests.html" --side "看過的=reviews.html")
           published() {   # 把線上的那一份抓回來
             for f in "$@"; do curl -fsSL --max-time 30 "$SITE/$f" -o "site/$f" || return 1; done
           }
-          page() {        # page <html> <json> <參數...>：一頁做不出來就先留著線上的舊版，不要連累其他頁
+          keep() {        # keep <html> <json>：這一頁做不出來，先留著線上的舊版，不要連累其他頁
+            echo "::error::$1 這次做不出來，先沿用線上的舊版"
+            echo "$1" >> kept.txt
+            published "$1" "$2"
+          }
+          page() {        # page <html> <json> <參數...>
             local html="$1" json="$2"; shift 2
-            python3 community_prs.py "${COMMON[@]}" "$@" --json "site/$json" --out "site/$html" && return
-            echo "::error::$html 這次做不出來，先沿用線上的舊版"
-            echo "$html" >> kept.txt
-            published "$html" "$json"
+            python3 community_prs.py "${COMMON[@]}" "$@" --json "site/$json" --out "site/$html" || keep "$html" "$json"
+          }
+          fellowship() {
+            git clone -q --depth 1 --filter=blob:none --sparse https://github.com/opensource4you/readme "$RUNNER_TEMP/readme" \
+              && git -C "$RUNNER_TEMP/readme" sparse-checkout set fellowship \
+              && python3 fellowship.py "$RUNNER_TEMP/readme/fellowship" "${NAV[@]}" --json site/fellowship.json --out site/fellowship.html
           }
 
           cp gcp_cost.html site/cost.html
           cp web/404.html web/me.html site/
           # CSV 有問題時只有費用頁讀不到資料，其他頁照常更新
           python3 gcp_cost_import.py gcp_costs -o site/gcp_costs.json || echo "::error::gcp_costs 的 CSV 讀不進去，費用頁沒有資料"
+          fellowship || keep fellowship.html fellowship.json || true   # 第一次還沒有舊版可以留
           page index.html open.json
           page requests.html requests.json --role requested
 
@@ -106,7 +116,7 @@ jobs:
           if [ "$FULL" = 1 ]; then
             page merged.html merged.json --state merged --since "$SINCE"
             page reviews.html reviews.json --role reviewer --state any --since "$SINCE"
-            [ -s kept.txt ] || date +%s > site/full-build.txt   # 有沿用舊版的，下次再試
+            grep -qE '^(merged|reviews)' kept.txt 2>/dev/null || date +%s > site/full-build.txt   # 有沿用舊版的，下次再試
           fi
 
           # 只用上面的 JSON，不會再問 GitHub

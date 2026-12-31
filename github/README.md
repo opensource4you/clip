@@ -12,6 +12,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | `projects.json` | 哪些 repo 算同一個專案，還有專案的 Slack 頻道。沒列的 repo 自己算一個專案 |
 | `people_all.json` | 名單和要看的 repo |
 | `web/pages/*.css`、`*.js` | PR 那幾頁的樣式和行為，照檔名順序放進網頁。一個檔案一個功能，拿掉檔案就是拿掉功能 |
+| `fellowship.py`、`web/fellowship.css` | Fellowship 那頁，讀 [readme 的提名紀錄](https://github.com/opensource4you/readme/tree/main/fellowship) |
 | `web/me.html` | 舊的個人頁網址，轉到 Open PR 只看那個人 |
 | `web/shell.js` | 每一頁都有的「說明」和顏色按鈕 |
 | `gcp_cost.html`、`gcp_cost_import.py`、`gcp_costs/` | GCP 花費那頁 |
