@@ -14,7 +14,7 @@
 |---|---|
 | `rust` | Rust 的 clippy 和測試 |
 | `comet` | Comet 自己的 Scala 測試：`comet-scans`、`comet-shuffle`、`comet-exec`、`comet-expressions` |
-| `spark` | Spark SQL：`catalyst`、`sql_core-1` 到 `sql_core-4` |
+| `spark` | Spark SQL：`catalyst`、`sql_core-1` 到 `sql_core-4`、`sql_hive-1` 到 `sql_hive-4`（官方在合併前才跑 sql_hive） |
 | `iceberg` | Iceberg：`iceberg-shard-1` 到 `iceberg-shard-4`、`iceberg-extensions`、`iceberg-runtime` |
-
-格式檢查、TPC-H 和 TPC-DS 不在裡面。
+| `tpc` | TPC-H 和 TPC-DS 的查詢結果對不對：`tpch`、`tpcds`，每次都會先產生 1 GB 的測試資料 |
+| `checks` | 格式檢查（`lint`、`scalafix-syntactic`、各個 Spark 版本的 `lint-java-*`）、`strict-scala-warnings` 和 `celeborn-*`，用 `--list` 看全部 |

@@ -81,21 +81,21 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
 ## comet-ci
 
 [comet-ci](https://github.com/opensource4you/clip/actions/workflows/comet-ci.yml) 跑 Apache DataFusion Comet 在 PR 上的測試
-（Rust、Comet 自己的測試、Spark SQL 和 Iceberg），不用在自己的 fork 等。按 Run workflow，填兩格就好：
+（Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查），不用在自己的 fork 等。按 Run workflow，填兩格就好：
 
 | 欄位 | 填什麼 |
 |------|--------|
 | `account` | PR 作者的 GitHub 帳號（fork 的名字要是 `datafusion-comet`） |
 | `branch` | PR 的分支 |
 
-`suite` 用預設的 `all` 就全部跑，只想跑其中一種可以選 `rust`、`comet`（Comet 自己的測試）、`spark` 或 `iceberg`。
-不包含官方在合併前才跑的 sql_hive。
+`suite` 用預設的 `all` 就全部跑，只想跑其中一種可以選 `rust`、`comet`（Comet 自己的測試）、`spark`、`iceberg`、`tpc` 或 `checks`（格式檢查）。
+`spark` 包含官方在合併前才跑的 sql_hive，所以可能比 PR 上的 CI 早發現問題。
 
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
-- 不包含格式檢查和 TPC-H、TPC-DS，這些看 fork 的 `Comet CI (fork run)`。
+- 不包含 macOS 和其他獨立的 workflow（CodeQL、Miri、PyArrow UDF、Delta），這些看 fork 的 `Comet CI (fork run)`。
 - 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
-- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，Rust 和 Comet 自己的測試照官方 workflow 的步驟跑，
+- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml` 每個 job 的步驟跑，
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
