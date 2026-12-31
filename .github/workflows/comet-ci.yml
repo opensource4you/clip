@@ -35,6 +35,7 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
+      PARALLEL: 12
     steps:
       - name: Validate inputs
         run: |
@@ -42,30 +43,23 @@ jobs:
           [[ "$BRANCH" =~ ^[A-Za-z0-9._/#@+-]+$ && "$BRANCH" != -* ]] || { echo "::error::bad branch"; exit 1; }
           echo "runner: $RUNNER_NAME"
 
-      # VM 是乾淨的 Ubuntu cloud image。官方 CI 在 rust 的 container 裡跑，這裡裝同樣的工具
+      # 測試在容器裡跑，環境跟 comet/test-comet.sh 一樣，不受 VM 的 Ubuntu 版本影響（26.04 的 Python 3.14 會讓 Spark 的測試失敗）
       - name: Install tools
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
-          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q \
-            git jq rsync unzip python3-yaml python3-dev python3-venv build-essential cmake pkg-config libssl-dev clang protobuf-compiler rustup
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git podman python3-yaml
 
       - uses: actions/checkout@v7
         with:
           path: clip
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            comet
           persist-credentials: false
-
-      # JDK 版本跟 Comet 的 ci.yml 一樣，目前每個 Spark 版本都用 17
-      - uses: actions/setup-java@v6
-        with:
-          distribution: zulu
-          java-version: "17"
 
       - name: Fetch comet
         run: |
-          rm -rf comet out && mkdir -p comet out
+          rm -rf comet logs out && mkdir -p comet
           cd comet
           git init -q
           git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 \
@@ -84,19 +78,22 @@ jobs:
         run: |
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
-          # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完
-          COMET_CI_PARALLEL=12 bash clip/.github/scripts/comet/run_tests.sh comet out "$SUITE"
+          # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
+          # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
+          sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
+            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 6144 ))m" -l "$PWD/logs" -w "$PWD/work" "$PWD/comet"
 
       - name: Summary
         if: always()
         run: |
+          sudo chown -R "$USER" logs && mv logs/*/ out
           {
             echo "## comet-ci: \`${ACCOUNT}/${BRANCH}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/datafusion-comet/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- suite: ${SUITE}"
             echo "- result: **${{ steps.tests.outcome }}**"
             python3 clip/.github/scripts/comet/summary.py out
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ -d out/reports ]; then tar -czf out/reports.tgz -C out reports; fi
 
       - uses: actions/upload-artifact@v7

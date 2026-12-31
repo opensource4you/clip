@@ -9,7 +9,7 @@
 # log 和測試報告存在 ~/test-comet/<時間>/
 #
 # 跟 comet-ci workflow 用同一支 .github/scripts/comet/run_tests.sh，
-# 所以要 clone 整個 clip 來用，不能只下載這個檔案。放進 PATH 用 symlink 就好。
+# workflow 也是呼叫這支，所以兩邊的環境一樣。要 clone 整個 clip 來用，不能只下載這個檔案。放進 PATH 用 symlink 就好。
 
 set -uo pipefail
 
@@ -142,7 +142,8 @@ NOFILE=$(ulimit -Hn)
 flags=(--rm --init --stop-timeout=0 --cpus="$TARGET_CPU" --memory="$TARGET_MEM" --pids-limit=32768
     --ulimit nofile="$NOFILE:$NOFILE"
     -v "$PROJECT_DIR:/source_ro:ro,z" -v "$SCRIPTS:/clip:ro,z" -v "$WORK_DIR:/work:z" -v "$WORK_DIR/home:/root:z"
-    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE=0 -e COMET_CI_TZ="$tz")
+    -e CI=true -e GITHUB_ACTIONS=true  # 有些測試會看，缺東西時要失敗而不是跳過，跟官方 CI 一樣
+    -e COMET_CI_WORK=/work/ci -e COMET_CI_PARALLEL="$PARALLEL" -e COMET_CI_USAGE="${COMET_CI_USAGE:-0}" -e COMET_CI_TZ="$tz")
 
 if [ "$LIST" = true ]; then
     podman run "${flags[@]}" "$IMAGE" bash /clip/run_tests.sh /source_ro /tmp/out list
