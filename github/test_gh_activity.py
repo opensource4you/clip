@@ -112,9 +112,23 @@ class PushOnlyPublic(CacheCase):
         self.assertNotIn(SECRET, "".join(got.values()))
         self.assertNotIn(HIDDEN, "".join(got.values()))
 
+    def test_empty_old_files_are_traced_by_their_name(self):
+        for repo in (PUBLIC, HIDDEN):
+            self.pr(repo, 40, {"reviews": [review(repo, 40)]})
+            self.pr(repo, 7, {"reviews": []}, old=True)
+            for tail in ("pulls/7/comments", "issues/7/comments", "pulls/7/files", "issues/7/events"):
+                self.etag(f"{API}/repos/{repo}/{tail}?per_page=100", [], old=True)
+        self.etag(f"{API}/repos/{HIDDEN}/something/else", [], old=True)
+        got = self.push()
+        self.assertEqual(len(got), 6)
+        self.assertNotIn(HIDDEN, "".join(got.values()))
+        self.assertEqual(json.loads(got["pr/" + sha(f"{PUBLIC}#7")])["number"], 7)
+        self.assertRegex(self.err.getvalue(), "不上傳 6 個檔案：來源 repo 不是公開的")
+        self.assertRegex(self.err.getvalue(), "不上傳 1 個檔案：舊檔案")
+
     def test_unknown_sources_are_left_out(self):
         self.pr(PUBLIC, 1, {"reviews": [review(PUBLIC, 1)]})
-        self.pr(HIDDEN, 1, {"reviews": []}, old=True)                                    # 空的舊檔案，看不出來源
+        self.pr(HIDDEN, 9000, {"reviews": []}, old=True)                                 # 空的舊檔案，看不出來源
         self.pr(PUBLIC, 2, {"reviews": [review(PUBLIC, 2)], "notes": [{"body": SECRET}]})  # 不認得的欄位
         self.etag(f"{API}/repos/{HIDDEN}/pulls/1/files", [], old=True)
         self.etag(f"{API}/search/issues?q=x", {"items": [comment(HIDDEN, 1, SECRET)]})
@@ -134,6 +148,8 @@ class PushOnlyPublic(CacheCase):
     def test_unsent_reviews_and_foreign_events_are_removed(self):
         events = [{"event": "referenced", "commit_url": f"{API}/repos/{HIDDEN}/commits/abc", "commit_id": "abc"},
                   {"event": "closed", "commit_id": "def", "commit_url": f"{API}/repos/{PUBLIC}/commits/def"}]
+        for e in events:
+            e["url"] = f"{API}/repos/{PUBLIC}/issues/events/1"
         both = [review(PUBLIC, 1, "sent"), review(PUBLIC, 1, SECRET, "PENDING")]
         self.pr(PUBLIC, 1, {"reviews": both, "events": events})
         self.pr(PUBLIC, 2, {"reviews": both[1:]}, old=True)
@@ -141,7 +157,8 @@ class PushOnlyPublic(CacheCase):
         self.etag(f"{API}/repos/{PUBLIC}/issues/1/events", events)
         got = self.push()
         text = "".join(got.values())
-        self.assertEqual(len(got), 2)
+        self.assertEqual(len(got), 4)
+        self.assertEqual(len(json.loads(got[sha(f"{API}/repos/{PUBLIC}/issues/1/events")])["data"]), 1)
         self.assertIn("sent", text)
         self.assertIn("closed", text)
         self.assertNotIn(SECRET, text)
@@ -392,9 +409,10 @@ class WholeRun(CacheCase):
             self.pr(repo, 2, {"reviews": [review(repo, 2, "fine", user="bob")]}, old=True)
         self.pr("apache/kafka", 1, {"issue_comments": [comment("apache/kafka", 1)]}, old=True)
         self.pr("apache/kafka", 9, {"issue_comments": [comment("apache/kafka", 9)]}, old=True)     # 查不到了
-        self.pr("apache/kafka", 3, {"reviews": []}, old=True)
+        self.pr("apache/kafka", 3, {"reviews": []}, old=True)                                      # 空的，靠檔名認
         self.api.broken_batches = 1                                                                # 一批太多會逾時，要自己拆小
         self.run_main("--backfill", "--cache-push")
+        self.assertNotIn("認不出是哪個 PR", self.err.getvalue())
         got = self.uploads[-1]
         self.assertEqual(json.loads(got["pr/" + sha("apache/kafka#2")])["pr"]["author"], "carol")
         self.assertEqual(self.read("pr/" + sha("apache/kafka#1"))["pr"]["title"], "KAFKA-1: hello")

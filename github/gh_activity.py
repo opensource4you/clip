@@ -32,7 +32,7 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
   - --cache-push：全部 repo 抓完之後打包上傳，覆蓋舊的附件。Release 不存在會自動建立（repo 至少要有一個 commit）。
   - 兩個一起給就是「拉 → 跑 → 推」，換機器或多人輪流跑都接得上。
   - 附件是公開的，所以只打包「確定公開」的檔案：每個檔案都要認得出來自哪個 repo，而且當下跟 GitHub 問過那個 repo 是 public。
-    認不出來的、非公開 repo 的都留在本機不上傳；還沒送出的 review（PENDING，只有自己看得到）也會拿掉。
+    非公開 repo 的留在本機不上傳，真的分不出來源的舊檔案也是；還沒送出的 review（PENDING，只有自己看得到）也會拿掉。
     打包完會把整個壓縮檔重讀一遍再檢查一次，有一個不對就整個不上傳。非公開的 repo 照樣可以在本機評分。
 
 people.json 格式（每個人都查全部 repo）：
@@ -315,6 +315,9 @@ _JIRA_FILE = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d+\.json")
 PR_LISTS = ("issue_comments", "reviews", "review_comments", "commits", "files", "events")   # PRCache 存的清單欄位
 
 
+UNTRACED = "舊檔案，分不出來自哪個 repo"
+
+
 def _url_repo(url):
     m = _REPO_URL.match(url) if isinstance(url, str) else None
     return m.group(1).lower() if m else None
@@ -330,6 +333,11 @@ PR_META = {"number", "title", "url", "author", "author_association", "state", "d
            "closed_at", "additions", "deletions", "changed_files"}      # 每個 PR 都有的基本資料，見 pr_meta
 
 
+def _own_event(e):
+    """issue 事件會混進別的 repo 提到這個 PR 的紀錄，那個 repo 不一定公開。只有整筆都是同一個 repo 的才留。"""
+    return len(_item_repos(e)) == 1 and _url_repo(e.get("url")) is not None
+
+
 def _public_view(rel, doc, public=None):
     """一個快取檔案裡可以公開的部分，回傳 (要打包的內容, 來源 repo 的集合)。不能打包就回傳 (None, 原因)。
     回傳的 repo 還要全部確認過是公開的才能真的打包。public（確認過公開的 repo）只有一個檔案混有多個 repo 時會用到。"""
@@ -340,7 +348,7 @@ def _public_view(rel, doc, public=None):
         # JIRA 一律是匿名抓的，抓得到就是公開的；但只認 ASF 的 JIRA。查不到的單（null）沒有內容，不必上傳
         ok = _JIRA_FILE.fullmatch(name) and isinstance(doc, dict) \
             and doc.get("url") == f"{DEFAULT_JIRA_URL}/browse/{name[:-5]}"
-        return (doc, set()) if ok else (None, "不是公開 JIRA 的單")
+        return (doc, set()) if ok else (None, "查無此單的 JIRA，沒有內容" if doc is None else "不是 ASF 公開 JIRA 的單")
     if folder not in ("", "pr") or not _ETAG_FILE.fullmatch(name) or not isinstance(doc, dict) or "data" not in doc:
         return None, "不認得的檔案"
     label, data = doc.get("repo"), doc["data"]
@@ -350,22 +358,21 @@ def _public_view(rel, doc, public=None):
                 or set(doc) - {"updated_at", "repo", "number", "data", "pr"}:
             return None, "不認得的檔案"
         data = dict(data)
-        # 送出前的 review 只有本人看得到。事件裡會混進別的 repo 提到這個 PR 的紀錄，只留有用到的 closed
+        # 送出前的 review 只有本人看得到
         if "reviews" in data:
             data["reviews"] = [r for r in data["reviews"] if r.get("state") != "PENDING"]
         if "events" in data:
-            data["events"] = [e for e in data["events"] if e.get("event") == "closed"]
+            data["events"] = [e for e in data["events"] if _own_event(e)]
         items = [i for k in PR_LISTS for i in data.get(k) or []] + ([data["detail"]] if data.get("detail") else []) \
             + ([meta] if meta else [])
         key = f"{label}#{doc.get('number')}"
     else:
         items = data if isinstance(data, list) else [data]
         if not all(isinstance(i, dict) for i in items):
-            return None, "認不出來自哪個 repo"
-        if any("event" in i for i in items):
-            return None, "issue 事件（可能混有別的 repo）"
+            return None, UNTRACED
         # 送出前的 review、還沒發布的 release 草稿，只有本人或維護者看得到
-        hidden = lambda i: i.get("state") == "PENDING" or ("tag_name" in i and i.get("draft") is not False)
+        hidden = lambda i: i.get("state") == "PENDING" or ("tag_name" in i and i.get("draft") is not False) \
+            or ("event" in i and not _own_event(i))
         if any(map(hidden, items)):
             data = items = [i for i in items if not hidden(i)]
         key = doc.get("url")
@@ -377,7 +384,7 @@ def _public_view(rel, doc, public=None):
             return None, "標示的來源和檔名對不上"
         repos |= {label.lower()} | ({_url_repo(key)} - {None} if folder == "" else set())
     elif not found or not all(found):
-        return None, "認不出來自哪個 repo"     # 舊的檔案沒記來源，要每一筆資料都看得出 repo 才算數
+        return None, UNTRACED     # 舊的檔案沒記來源，要每一筆資料都看得出 repo 才算數
     return (doc if data == doc["data"] else dict(doc, data=data)), repos
 
 
@@ -397,15 +404,39 @@ def _cache_files():
                   for name in files if name.endswith(".json"))
 
 
+def _trace_by_name(rels, top):
+    """舊的檔案沒記來源，空的清單（沒有人留言的 PR）更是什麼都看不出來。但檔名是網址的雜湊，所以把每個 repo、
+    每個 PR 會用到的網址都算一遍，對得上就確定是哪來的。top 是 {repo: 最大的 PR 編號}。
+    回傳 {相對路徑: 要補上的來源欄位}。"""
+    wanted, found = {os.path.basename(r): r for r in rels}, {}
+    tails = ("/pulls/{}/reviews?per_page=100", "/pulls/{}/comments?per_page=100", "/issues/{}/comments?per_page=100",
+             "/pulls/{}/commits?per_page=100", "/pulls/{}/files?per_page=100", "/issues/{}/events?per_page=100", "/pulls/{}")
+    for repo, last in top.items() if wanted else ():
+        for n in range(1, last + 1000):
+            for source, label in [(f"{repo}#{n}", None)] + [(u, u) for u in (f"{API}/repos/{repo}{t.format(n)}" for t in tails)]:
+                rel = wanted.get(hashlib.sha1(source.encode()).hexdigest() + ".json")
+                if rel and rel.startswith("pr" + os.sep) == (label is None):
+                    found[rel] = {"repo": repo, "url": label} if label else {"repo": repo, "number": n}
+    return found
+
+
 def _select_public():
-    """挑出可以上傳的快取檔案。回傳 (相對路徑清單, 公開的 repo, 非公開的 repo)。"""
-    source, ask, left_out = {}, set(), Counter()
+    """挑出可以上傳的快取檔案。回傳 (相對路徑清單, 公開的 repo, 非公開的 repo, 舊檔案要補上的來源)。"""
+    source, ask, left_out, untraced, top = {}, set(), Counter(), [], {}
     for rel in _cache_files():
         try:
             with open(os.path.join(CACHE_DIR, rel), "rb") as f:
-                doc, got = _public_view(rel.replace(os.sep, "/"), json.loads(f.read()))
+                raw = json.loads(f.read())
+            doc, got = _public_view(rel.replace(os.sep, "/"), raw)
+            at = (raw["repo"], raw["number"]) if raw and raw.get("repo") and "number" in raw \
+                else _old_pr_ref(raw["data"], os.path.basename(rel)) if rel.startswith("pr" + os.sep) else None
+            if at:
+                top[at[0]] = max(top.get(at[0], 0), at[1])
         except (OSError, ValueError, TypeError, AttributeError, KeyError):
             doc, got = None, "讀不懂"
+        if got == UNTRACED:
+            untraced.append(rel)
+            continue
         if doc is None:
             left_out[got] += 1
             continue
@@ -413,6 +444,13 @@ def _select_public():
         if "sources" in doc or ("repo" in doc and "data" not in doc):
             got = {doc["repo"].lower()} if "repo" in doc else set()   # 牽涉到的其他 repo，打包時一筆一筆拿掉
         source[rel] = frozenset(got)
+    labels = _trace_by_name(untraced, top)
+    for rel in untraced:
+        if rel in labels:
+            source[rel] = frozenset({labels[rel]["repo"].lower()})
+            ask |= source[rel]
+        else:
+            left_out[UNTRACED] += 1
     public, hidden = set(), set()
     for repo in sorted(ask):
         (public if _is_public_repo(repo) else hidden).add(repo)
@@ -421,7 +459,7 @@ def _select_public():
         left_out["來源 repo 不是公開的"] = len(source) - len(todo)
     for why, n in left_out.most_common():
         print(f"  不上傳 {n} 個檔案：{why}", file=sys.stderr)
-    return todo, public, hidden
+    return todo, public, hidden, labels
 
 
 def _verify_pack(path, public, hidden):
@@ -453,7 +491,7 @@ def _pack_cache(path):
     """把 CACHE_DIR 底下確定公開的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
     _need_zstd()
     print("  檢查哪些檔案是公開的 ...", file=sys.stderr)
-    todo, public, hidden = _select_public()
+    todo, public, hidden, labels = _select_public()
     total = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in todo if os.path.exists(os.path.join(CACHE_DIR, f)))
     done, n, tty = 0, 0, sys.stderr.isatty()
     print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB），來自 {len(public)} 個公開 repo ...", file=sys.stderr)
@@ -467,7 +505,8 @@ def _pack_cache(path):
                 try:
                     with open(full, "rb") as f:
                         raw, info = f.read(), tar.gettarinfo(fileobj=f, arcname=rel)
-                    view, _ = _public_view(rel.replace(os.sep, "/"), doc := json.loads(raw), public)
+                    doc = json.loads(raw)
+                    view, _ = _public_view(rel.replace(os.sep, "/"), {**doc, **labels[rel]} if rel in labels else doc, public)
                 except (OSError, ValueError):
                     continue                   # 檔案剛好被刪掉、改到一半之類的，跳過
                 done += len(raw)
@@ -1477,7 +1516,7 @@ def fill_pr_meta(repo, files):
 
 def backfill_pr_meta():
     """替快取裡還沒有基本資料的 PR 補上作者、標題、大小。只查缺的，不重抓留言；中斷了再跑會接著補。"""
-    todo, unknown = {}, 0
+    todo, unknown, top = {}, [], {}
     print("找出快取裡缺基本資料的 PR ...", file=sys.stderr)
     for rel in _cache_files():
         if not rel.startswith("pr" + os.sep):
@@ -1486,17 +1525,22 @@ def backfill_pr_meta():
             with open(os.path.join(CACHE_DIR, rel)) as f:
                 c = json.load(f)
             if (c.get("pr") or {}).get("additions") is not None and c.get("repo"):
+                top[c["repo"]] = max(top.get(c["repo"], 0), c["number"])
                 continue
             ref = (c["repo"], c["number"]) if c.get("repo") else _old_pr_ref(c["data"], os.path.basename(rel))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if ref:
+            top[ref[0]] = max(top.get(ref[0], 0), ref[1])
             todo.setdefault(ref[0], {})[ref[1]] = os.path.join(CACHE_DIR, rel)
         else:
-            unknown += 1
+            unknown.append(rel)
+    for rel, at in _trace_by_name(unknown, top).items():
+        todo.setdefault(at["repo"], {})[at["number"]] = os.path.join(CACHE_DIR, rel)
+        unknown.remove(rel)
     total = sum(map(len, todo.values()))
     print(f"  {total} 個 PR，約 {sum(-(-len(f) // PR_META_BATCH) for f in todo.values())} 個請求"
-          + (f"；另外 {unknown} 個舊檔案是空的，認不出是哪個 PR，略過" if unknown else ""), file=sys.stderr)
+          + (f"；另外 {len(unknown)} 個舊檔案是空的，認不出是哪個 PR，略過" if unknown else ""), file=sys.stderr)
     for repo, files in sorted(todo.items()):
         print(f"  {repo}：補了 {fill_pr_meta(repo, files)}/{len(files)}", file=sys.stderr)
 

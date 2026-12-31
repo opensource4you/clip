@@ -106,8 +106,9 @@ python3 gh_activity.py --config people_all.json --sources-only              # �
 
 附件任何人都能下載，所以 `--cache-push` 只傳確定公開的：
 
-- 每個檔案都要認得出來源，來自 repo 的還要在上傳當下跟 GitHub 問過是 public。認不出來或不是 public 的留在本機，螢幕上會列出各留下幾個。
-- 還沒送出的 review、還沒發布的 release 草稿、別的 repo 帶進來的事件會先拿掉。
+- 只擋不公開的 repo（目前是 kafka-private），其他全部上傳。哪些 repo 公開，是上傳當下跟 GitHub 問的。
+- 舊檔案沒記來源的，用檔名回推是哪個 repo、哪個 PR 的，沒有留言的空檔案也認得出來。真的推不出來的才留在本機，螢幕上會列出幾個。
+- 還沒送出的 review、還沒發布的 release 草稿、事件紀錄裡屬於別的 repo 的那幾筆會先拿掉。
 - 不收 `private@` 這類 list，不存 email 位址。
 - 打包完會整個重讀檢查一遍。有一個檔案不對，或問不到 repo 是不是公開，就整個不上傳，原本的附件不動。
 
