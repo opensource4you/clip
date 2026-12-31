@@ -68,7 +68,8 @@ comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-c
 VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
 - 映像檔本來就有：python3、tar、curl。OpenStack 的還有 unzip，GCP 的沒有。
-- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，comet-ci 另外裝 unzip、rsync、Rust、clang 和 protoc。JDK 由 `actions/setup-java` 裝。
+- workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，JDK 由 `actions/setup-java` 裝。
+- comet-ci 只裝 git 和 podman，編譯和測試都在容器裡，用的是 [`comet/test-comet.sh`](../comet/test-comet.sh)，跟 VM 的 Ubuntu 版本無關。
 - e2e 另外要讓 rootless podman 能在 runner 底下跑（subuid/subgid、`loginctl enable-linger` 和 `XDG_RUNTIME_DIR`），見 workflow 的 Prepare host。
 - 不用 Fedora cloud image：它的根目錄是 btrfs，Kafka 和 podman overlay 大量 fsync 時，
   btrfs 的 metadata 保留和 transaction commit 會把整台機器卡住（大規模跑 e2e 時重現過）。
@@ -93,10 +94,20 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
 - 不包含格式檢查和 TPC-H、TPC-DS，這些看 fork 的 `Comet CI (fork run)`。
-- 同樣的測試也能在自己電腦上用容器跑，見 [`comet/test-comet.sh`](../comet/README.md)。
+- 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
 - Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，Rust 和 Comet 自己的測試照官方 workflow 的步驟跑，
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
+
+`all` 的實測（2026-12-31，同時跑 12 組，共 16 組，當時還沒限制每組只用 8 核）：
+
+| 階段 | 時間 | CPU 平均 | 記憶體最高 | 磁碟最高 |
+|------|------|----------|------------|----------|
+| 準備（下載和編譯） | 34 分鐘 | 24% | 18 GB | 23 GB |
+| 測試 | 90 分鐘 | 65% | 104 GB | 53 GB |
+
+一次約 2 小時 5 分鐘，機器費用約 US$4（每小時約 US$1.8 估算，不是帳單）。測試的前 10 分鐘 CPU 用滿，之後多半在 70% 到 85%，記憶體也接近上限，
+所以同一台機器不要再增加同時跑的組數。
 
 ## specula
 
