@@ -22,7 +22,7 @@
 #
 # 輸出目錄裡會有:
 #   status.tsv     每組一行: 名稱、passed/failed、秒數
-#   usage.tsv      每 5 秒一行: 時間、階段、記憶體 (MB)、磁碟 (GB)、CPU (%)
+#   usage.tsv      每 5 秒一行: 時間、階段、記憶體 (MB)、磁碟 (GB)、CPU (%)、有工作在等 CPU 和等磁碟的時間 (%)
 #   logs/          每組的完整 log
 #   reports/       每組的 JUnit XML (rust 和檢查沒有，看 log)
 #
@@ -103,16 +103,20 @@ export COMET_LOCAL_CI_HOME="$work/base"
 
 echo prepare > "$work/phase"
 usage() {
-    local a b idle total pidle=0 ptotal=0
+    local a b idle total cpu io pidle=0 ptotal=0 pcpu=0 pio=0
     while sleep 5; do
         read -r _ a <<< "$(head -1 /proc/stat)"
         # shellcheck disable=SC2206  # 就是要照空白切開
         b=($a); idle=$(( b[3] + b[4] )); total=0
         for a in "${b[@]:0:8}"; do total=$(( total + a )); done
-        [ "$ptotal" -gt 0 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cat "$work/phase")" \
+        # 累計有多少微秒有工作在等，5 秒的差除以 50000 就是 %
+        cpu=$(sed -n 's/^some.*total=//p' /proc/pressure/cpu 2> /dev/null); io=$(sed -n 's/^some.*total=//p' /proc/pressure/io 2> /dev/null)
+        cpu=${cpu:-0} io=${io:-0}
+        [ "$ptotal" -gt 0 ] && printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(cat "$work/phase")" \
             "$(free -m | awk '/^Mem:/{print $2-$7}')" "$(df -BG --output=used "$work" | tail -1 | tr -dc 0-9)" \
-            "$(( 100 - 100 * (idle - pidle) / (total - ptotal > 0 ? total - ptotal : 1) ))" >> "$out/usage.tsv"
-        pidle=$idle; ptotal=$total
+            "$(( 100 - 100 * (idle - pidle) / (total - ptotal > 0 ? total - ptotal : 1) ))" \
+            "$(( (cpu - pcpu) / 50000 ))" "$(( (io - pio) / 50000 ))" >> "$out/usage.tsv"
+        pidle=$idle; ptotal=$total; pcpu=$cpu; pio=$io
     done
 }
 if [ "${COMET_CI_USAGE:-1}" = 1 ]; then
