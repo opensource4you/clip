@@ -3,6 +3,7 @@
 ## 源來適你 Dashboard
 
 網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 每 30 分鐘產生一次。推到 main 也會立刻重做。
+GitHub 的排程常被跳過，所以每次跑完由 `community-prs-timer` 等 30 分鐘再觸發下一次。
 
 | 檔案 | 做什麼 |
 | --- | --- |

@@ -1,4 +1,6 @@
 # 每 30 分鐘列出社群成員在各專案的 open PR，以及等他們 review 的 open PR，發佈到 GitHub Pages。
+# GitHub 的 schedule 常被跳過（實測一天只跑約 4 次），所以每次跑完會叫 community-prs-timer 等 30 分鐘再觸發下一次；
+# schedule 留著當備援，中間斷掉時由它重新接上。
 # merged / reviews 是 30 天視窗，每 2 小時才重抓一次，其餘時候沿用線上的版本，省 GraphQL 額度
 # （實測額度每小時 5,000 點：open 約 144 點，三頁全抓約 400 點；每次 run 的用量印在 log 的 "rate limit:" 那行）。
 # 一次性設定：repo Settings -> Pages -> Source 選 "GitHub Actions"。
@@ -17,6 +19,11 @@ on:
   schedule:
     - cron: "17,47 * * * *"   # UTC；避開整點，整點的排程最常被 GitHub 延遲或丟掉
   workflow_dispatch:
+    inputs:
+      auto:
+        description: 由 community-prs-timer 觸發，跟排程一樣可以沿用還夠新的 merged / reviews
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -59,6 +66,7 @@ jobs:
         env:
           SITE: https://opensource4you.github.io/clip
           FULL_EVERY_MIN: 110     # 已 merge / 已 review 多久重抓一次
+          AUTO: ${{ github.event_name == 'schedule' || inputs.auto == true }}
         run: |
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
@@ -83,10 +91,10 @@ jobs:
           page index.html open.json
           page requests.html requests.json --role requested
 
-          # 排程觸發時，若線上的已 merge / 已 review 還夠新就直接沿用；
+          # 排程或 timer 觸發時，若線上的已 merge / 已 review 還夠新就直接沿用；
           # 手動、push，或線上版本抓不到 / 太舊時才重抓。用時間戳而不是看幾點，排程被丟掉也不會漏。
           FULL=1
-          if [ "${{ github.event_name }}" = "schedule" ] \
+          if [ "$AUTO" = true ] \
              && published full-build.txt merged.html merged.json reviews.html reviews.json; then
             LAST="$(tr -cd '0-9' < site/full-build.txt)"
             AGE=$(( ( $(date +%s) - ${LAST:-0} ) / 60 ))
@@ -131,3 +139,16 @@ jobs:
         run: |
           echo "::error::這幾頁這次沒有更新：$KEPT"
           exit 1
+
+  # 接下一次：這次成功或失敗都接。被新的 run 取消時不接，由新的那次接
+  next:
+    needs: [build, deploy]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run community-prs-timer.yml --ref main || echo "::warning::timer 沒有啟動，下一次更新要等 schedule"
