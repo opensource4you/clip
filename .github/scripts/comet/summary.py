@@ -41,7 +41,12 @@ def read_reports(folder):
             if bad is None:
                 bad = case.find("error")
             if bad is not None:
-                failures.append((case.get("classname", ""), case.get("name", ""), bad.get("message") or bad.text or ""))
+                suite, name = case.get("classname", ""), case.get("name", "")
+                # Iceberg 的參數化測試，名字裡只有參數，方法名稱要從 stack trace 找
+                method = re.search(rf"\bat .*\b{re.escape(suite)}\.(\w+)\(", bad.text or "")
+                if method and method[1] not in name:
+                    name = f"{method[1]} [{name}]"
+                failures.append((suite, name, bad.get("message") or bad.text or ""))
     return ran, failures
 
 
@@ -111,12 +116,12 @@ def markdown(out):
 
     rows = rows_of(out / "usage.tsv")
     if rows:
-        print("\n<details><summary>機器用量</summary>\n\n| 階段 | 分鐘 | 記憶體最高 (GB) | 磁碟最高 (GB) | CPU 平均 |\n|---|---|---|---|---|")
+        print("\n<details><summary>機器用量</summary>\n\n| 階段 | 分鐘 | 記憶體最高 (GB) | 磁碟最高 (GB) | CPU 平均 | 等 CPU | 等磁碟 |\n|---|---|---|---|---|---|---|")
         for phase, label in (("prepare", "準備"), ("test", "測試")):
             part = [r for r in rows if r[1] == phase]
             if part:
                 print(f"| {label} | {(int(part[-1][0]) - int(part[0][0])) / 60:.0f} | {max(int(r[2]) for r in part) / 1024:.0f} "
-                      f"| {max(int(r[3]) for r in part)} | {sum(int(r[4]) for r in part) / len(part):.0f}% |")
+                      f"| {max(int(r[3]) for r in part)} | " + " | ".join(f"{sum(int(r[i]) for r in part) / len(part):.0f}%" for i in (4, 5, 6)) + " |")
         print("\n</details>")
 
 
