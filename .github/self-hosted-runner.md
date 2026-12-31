@@ -120,11 +120,11 @@ comet-ci 的 runner 可以用我們自己做的映像檔開機（family `comet-c
 ```bash
 git clone https://github.com/opensource4you/clip && cd clip
 bash garm/comet-image.sh start   # 開一台暫時的機器，它自己準備，做好會關機
-bash garm/comet-image.sh save    # 大約一小時後跑：存成映像檔，刪掉那台
+bash garm/comet-image.sh save    # 大約半小時後跑：存成映像檔，刪掉那台
 ```
 
-GARM 指到 family，重做之後不用改設定。第一次要在 `garm` 上換過去：
-`garm-cli scaleset update <scale set ID> --image projects/<專案>/global/images/family/comet-ci`。
+GARM 指到 family，重做之後不用改設定。第一次要先讓 GARM 的角色 `garmRunnerManager` 能讀我們自己的映像檔（`compute.images.useReadOnly`），
+再到 `garm` 上換過去：`garm-cli scaleset update <scale set ID> --image projects/<專案>/global/images/family/comet-ci`。
 Comet 換 Spark 或 Iceberg 版本、或準備時間明顯變長時重做，舊的映像檔要自己刪。
 
 ## specula
