@@ -33,7 +33,7 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
-      PARALLEL: 3
+      PARALLEL: 2
     steps:
       - name: Validate inputs
         run: |
