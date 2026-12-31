@@ -140,6 +140,11 @@ mirror_env="$work/mirror.env"; : > "$mirror_env"
 (cd "$comet" && python3 "$here/pr_build.py" mirror > "$work/mirror.sh" && GITHUB_ENV="$mirror_env" RUNNER_TEMP="$work" bash -eo pipefail "$work/mirror.sh") || exit 1
 while IFS= read -r line; do export "${line?}"; done < "$mirror_env"
 mirror_args=${MAVEN_ARGS:-}
+if [ -n "${DEFAULT_ARTIFACT_REPOSITORY:-}" ]; then
+    # 官方的設定不包含 coursier，跑 scalafix 時會用到
+    printf 'mirror.from=https://repo1.maven.org/maven2\nmirror.to=%s\n' "${DEFAULT_ARTIFACT_REPOSITORY%/}" > "$work/coursier-mirror.properties"
+    export COURSIER_MIRRORS="$work/coursier-mirror.properties"
+fi
 [ -n "$mirror_args" ] || echo "::warning::這個分支沒有鏡像站的設定，直接從 Maven Central 下載"
 
 # local-ci.sh 沒有「只準備、不測試」的選項，複製一份，在兩個「prepare took」後面加上提早結束。
@@ -213,7 +218,7 @@ run_own_group() {
     elif [ "${kind[$g]}" = checks ]; then
         # 只要原始碼。有的檢查看編譯完有沒有檔案被改過，所以先把現在的樣子 commit 起來
         rsync -a --delete --exclude=/.git --exclude=/dev/.clip-local-ci-prepare.sh --filter=':- .gitignore' "$comet/" "$tree/" || return 1
-        git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q -m base || return 1
+        git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q --allow-empty -m base || return 1
         if [ "$parallel" -gt 1 ]; then
             mkdir -p "$bin/m2"
             [ ! -d "$work/m2" ] || cp -a --reflink=auto "$work/m2/." "$bin/m2/" || return 1
