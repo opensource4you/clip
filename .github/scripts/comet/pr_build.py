@@ -107,12 +107,12 @@ def nightly():
 
 
 def miri(job):
-    """編譯工具容器裡都有了。好幾組共用一份 Rust，要輪流裝 nightly。"""
+    """編譯工具容器裡都有了。好幾組共用一份 Rust，要輪流裝 nightly。rustup 是 Ubuntu 的套件，不能自己更新。"""
     tmp = os.environ.get("CLIP_TMP", "/tmp")
     steps = [dict(s) for s in job["steps"] if s.get("name") != "Install Build Dependencies"]
     for s in steps:
         if "rustup" in s.get("run", ""):
-            s["run"] = f"exec 9> {shlex.quote(tmp + '/../rustup.lock')}\nflock 9\n{s['run']}"
+            s["run"] = f"exec 9> {shlex.quote(tmp + '/../rustup.lock')}\nflock 9\n" + s["run"].replace("toolchain install", "toolchain install --no-self-update")
     # RUSTFLAGS 官方沒有設，不要沿用 run_tests.sh 的
     return {**job, "if": "", "steps": steps, "env": {"RUSTFLAGS": None, "RUNNER_TEMP": tmp, **job.get("env", {})}}
 
