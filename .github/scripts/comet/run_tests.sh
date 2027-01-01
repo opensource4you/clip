@@ -3,11 +3,13 @@
 # comet-ci workflow 和 comet/test-comet.sh 都用這支。
 #
 # 用法: run_tests.sh <comet 目錄> <輸出目錄> <要跑的組>...
-#   all        下面全部都跑：官方 pr_build_linux.yml 在 PR 上的每個 job，加上 Spark SQL 和 Iceberg
+#   all        下面全部都跑：官方 pr_build_linux.yml 在 PR 上的每個 job、Spark SQL、Iceberg，
+#              還有官方在合併前才跑的 sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查
 #   rust       Rust 的 clippy 和測試
 #   comet      Comet 自己的 Scala 測試
-#   spark      Spark SQL 的 catalyst、sql_core 和 sql_hive (官方在合併前才跑 sql_hive，這裡先跑)
+#   spark      Spark SQL 的 catalyst、sql_core 和 sql_hive
 #   iceberg    Iceberg 的測試
+#   pyarrow    PyArrow UDF 的測試，Spark 4.x 每個版本一組
 #   tpc        TPC-H 和 TPC-DS 的查詢結果對不對
 #   checks     格式檢查，和其他只編譯就好的檢查
 #   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、tpch、lint ...
@@ -53,6 +55,7 @@ while IFS=$'\t' read -r g k; do kind[$g]=$k; done <<< "$own"
 of_kind() { awk -F'\t' -v k="$1" '$2 == k { print $1 }' <<< "$own"; }
 mapfile -t comet_own < <(of_kind comet)
 mapfile -t tpc < <(of_kind tpc)
+mapfile -t pyarrow < <(of_kind pyarrow)
 mapfile -t checks < <(of_kind checks)
 # 工作目錄留著時可能有好幾個版本的 Spark 和 Iceberg，只用這個分支要的那個
 declare -A source_of=(
@@ -61,7 +64,7 @@ declare -A source_of=(
 )
 iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
-known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${tpc[@]}" "${checks[@]}")
+known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${pyarrow[@]}" "${tpc[@]}" "${checks[@]}")
 
 groups=()
 add() {
@@ -75,17 +78,19 @@ for want in "$@"; do
         comet)   add "${comet_own[@]}" ;;
         spark)   add "${rows[@]}" ;;
         iceberg) add "${iceberg[@]}" ;;
+        pyarrow) add "${pyarrow[@]}" ;;
         tpc)     add "${tpc[@]}" ;;
         checks)  add "${checks[@]}" ;;
         *)
             want=${want#spark-sql-}
             if [[ " ${known[*]} " != *" $want "* ]]; then
-                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg tpc checks ${known[*]}"
+                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg pyarrow tpc checks ${known[*]}"
                 exit 1
             fi
             add "$want" ;;
     esac
 done
+[ ${#groups[@]} -gt 0 ] || { echo "::error::這個分支沒有「$*」的測試，可能太舊，要先跟 main 同步"; exit 1; }
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
 slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
     sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst comet-shuffle
@@ -98,7 +103,7 @@ groups=("${sorted[@]}")
 spark_groups=() iceberg_groups=() comet_groups=()
 for g in "${groups[@]}"; do
     case "${kind[$g]:-}" in
-        rust | checks) ;;
+        rust | pyarrow | checks) ;;
         comet | tpc) comet_groups+=("$g") ;;
         *) if [[ "$g" == iceberg-* ]]; then iceberg_groups+=("$g"); else spark_groups+=("$g"); fi ;;
     esac
@@ -226,7 +231,7 @@ run_own_group() {
     # shellcheck disable=SC2016
     printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do\n  case $1 in --install | --slave) ln -sf "$4" "$(dirname "$0")/$3"; shift 4 ;; *) shift ;; esac\ndone\n' > "$bin/update-alternatives"
     chmod +x "$bin"/*
-    export NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
+    export CLIP_TMP="$bin" NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
     git config --global safe.directory '*'
     export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/m2"
     if [ "$g" = rust ]; then
@@ -238,11 +243,13 @@ run_own_group() {
         # 而且最多同時編譯 4 個，跟官方 4 核的機器一樣
         export CARGO_PROFILE_DEV_DEBUG=line-tables-only
         [ "$(nproc)" -le 4 ] || export CARGO_BUILD_JOBS=4
-    elif [ "${kind[$g]}" = checks ]; then
+    elif [[ "${kind[$g]}" =~ ^(checks|pyarrow)$ ]]; then
         # 只要原始碼。有的檢查看編譯完有沒有檔案被改過，所以先把現在的樣子 commit 起來
         rsync -a --delete --exclude=/.git --exclude=/dev/.clip-local-ci-prepare.sh --filter=':- .gitignore' "$comet/" "$tree/" || return 1
         git -C "$tree" init -q && git -C "$tree" add -A && git -C "$tree" -c user.name=clip -c user.email=clip@localhost commit -q --allow-empty -m base || return 1
-        if [ "$parallel" -gt 1 ]; then
+        export CARGO_PROFILE_DEV_DEBUG=line-tables-only  # 原因同上
+        # PyArrow 的組會 install 用 debug 版編譯的 Comet，不能裝到大家共用的那份
+        if [ "$parallel" -gt 1 ] || [ "${kind[$g]}" = pyarrow ]; then
             mkdir -p "$bin/m2"
             [ ! -d "$work/m2" ] || cp -a --reflink=auto "$work/m2/." "$bin/m2/" || return 1
             export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$bin/m2"
@@ -260,13 +267,13 @@ run_own_group() {
 }
 
 # 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份。
-# 檢查和 TPC 會在原始碼裡留下東西，所以都用自己的一份
+# 檢查、PyArrow 和 TPC 會在原始碼裡留下東西，所以都用自己的一份
 run_group() {
     local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt
     if [ -n "${kind[$g]:-}" ]; then what=own
     elif [[ "$g" == iceberg-* ]]; then what=iceberg target=${g#iceberg-}
     else what=spark target=$g name=spark-sql-$g; fi
-    { [ "$parallel" -gt 1 ] || [[ "${kind[$g]:-}" =~ ^(checks|tpc)$ ]]; } && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
+    { [ "$parallel" -gt 1 ] || [[ "${kind[$g]:-}" =~ ^(checks|pyarrow|tpc)$ ]]; } && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
     if [ $what = own ]; then
         tree=${temp:-$comet}; [ "$g" = rust ] && tree="$work/rust/comet"
     elif [ -n "$temp" ]; then
