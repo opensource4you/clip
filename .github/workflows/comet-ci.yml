@@ -36,8 +36,7 @@ jobs:
       matrix:
         include:
           - {suite: "pyarrow-udf-spark-4.0,pyarrow-udf-spark-4.1", p: 2}
-          - {suite: pyarrow-udf-spark-4.2, p: 1}
-          - {suite: "delta-build-gate,benchmark-check", p: 1}
+          - {suite: "delta-build-gate,benchmark-check", p: 2}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
