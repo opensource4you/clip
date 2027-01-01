@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """從 Comet 的 workflow 讀出 Rust、Comet 自己的測試、PyArrow UDF、TPC 和各種檢查怎麼跑，這樣它加測試或改參數時 clip 不用跟著改。
 
-讀的是 pr_build_linux.yml，加上 QUEUE 裡那幾個官方在合併前才跑的，還有每天才跑的其他 Spark 版本和 Delta。
+讀的是 pr_build_linux.yml，加上 QUEUE 裡那幾個官方在合併前才跑的，還有每天才跑的其他 Spark 版本、Delta 和 Miri。
 
 用法（在 comet 目錄裡跑）:
   pr_build.py list          每行一組和它的種類 (rust、comet、pyarrow、tpc、checks)，用 tab 分開
@@ -32,6 +32,8 @@ QUEUE = {"pyarrow_udf_test.yml": "pyarrow", "delta_build_gate.yml": "checks", "p
 DELTA = "delta_contrib_test.yml"
 # 要有 Docker 才能跑，這裡沒有
 DELTA_SKIP = ("contrib-delta-s3",)
+# 官方每天才跑的 Miri，檢查 Rust 的記憶體安全
+MIRI = "miri.yml"
 MIRROR = ".github/actions/maven-central-mirror/action.yaml"
 
 
@@ -71,6 +73,11 @@ def nightly():
         builds[key] = prof["maven_opts"]
         for suite in suites:
             found[f"comet-{suite['name']}-{key}"] = ("comet", key, lambda s=suite, p=prof: emit_suite(jobs["linux-test"], s, p))
+    path = pathlib.Path(WORKFLOW).with_name(MIRI)
+    if path.exists():
+        job = load(path)["jobs"]["miri"]
+        for row in job["strategy"]["matrix"]["include"]:
+            found[f"miri-{slug(row['suite'])}"] = ("checks", "-", lambda j=miri(job), v={f"matrix.{k}": text(x) for k, x in row.items()}: emit_job(j, v))
     path = pathlib.Path(WORKFLOW).with_name(DELTA)
     if not path.exists():
         return found, builds
@@ -97,6 +104,17 @@ def nightly():
                 # 名字裡沒有 delta 的補上，才看得出是哪裡來的
                 found[name if "delta" in name else f"delta-{name}"] = ("checks", "-", lambda j=job, v=values: emit_job(j, v))
     return found, builds
+
+
+def miri(job):
+    """編譯工具容器裡都有了。好幾組共用一份 Rust，要輪流裝 nightly。"""
+    tmp = os.environ.get("CLIP_TMP", "/tmp")
+    steps = [dict(s) for s in job["steps"] if s.get("name") != "Install Build Dependencies"]
+    for s in steps:
+        if "rustup" in s.get("run", ""):
+            s["run"] = f"exec 9> {shlex.quote(tmp + '/../rustup.lock')}\nflock 9\n{s['run']}"
+    # RUSTFLAGS 官方沒有設，不要沿用 run_tests.sh 的
+    return {**job, "if": "", "steps": steps, "env": {"RUSTFLAGS": None, "RUNNER_TEMP": tmp, **job.get("env", {})}}
 
 
 def fill(script, values):

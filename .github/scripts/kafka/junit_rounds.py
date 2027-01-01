@@ -23,6 +23,11 @@ def cell(text, limit=200):
     return text.replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
 
 
+def short(name):
+    """ClusterTest 的名字後面有一長串設定，表格裡只留 [編號] 和 Type，完整的名字在 --traces。"""
+    return cell(re.sub(r"(\[\d+\] Type=[\w-]+), .*", r"\1", name))
+
+
 def where(classname, trace):
     """stack trace 裡第一個屬於這個測試 class 的位置，例如 FooTest.java:123。"""
     simple = classname.rsplit(".", 1)[-1].split("$")[0]
@@ -94,14 +99,14 @@ def main(argv):
                 kinds[(cell(re.sub(r"\d{6,}", "N", msg)), at)].append(n)
             for (msg, at), ns in sorted(kinds.items(), key=lambda kv: -len(kv[1])):
                 shown = ", ".join(map(str, ns[:10])) + (" …" if len(ns) > 10 else "")
-                print(f"| `{cell(cls.rsplit('.', 1)[-1])}` {cell(name)} | {len(ns)} / {runs[(cls, name)]} | {msg} | {at} | {shown} |")
+                print(f"| `{cell(cls.rsplit('.', 1)[-1])}` {short(name)} | {len(ns)} / {runs[(cls, name)]} | {msg} | {at} | {shown} |")
         if len(rows) > MAX_ROWS:
             print(f"\n還有 {len(rows) - MAX_ROWS} 個，見 artifact")
         print()
     if cut_failed:
         print("### 被停掉的那幾輪裡，停掉之前已經失敗的\n")
         for n, name in sorted(cut_failed)[:MAX_ROWS]:
-            print(f"- 第 {n} 輪：{cell(name)}")
+            print(f"- 第 {n} 輪：{short(name)}")
         print()
     if broken:
         print("### 不是測試失敗，是 Gradle 出錯 (例如測試 JVM 掛掉)\n")
@@ -116,7 +121,7 @@ def main(argv):
         print("### 最慢的測試 (秒)\n\n| 測試 | 平均 | 最短 | 最長 |\n|---|---|---|---|")
         avg = sorted(((sum(t) / len(t), k, t) for k, t in times.items()), reverse=True)
         for a, (cls, name), t in avg[:10]:
-            print(f"| `{cell(cls.rsplit('.', 1)[-1])}` {cell(name)} | {a:.1f} | {min(t):.1f} | {max(t):.1f} |")
+            print(f"| `{cell(cls.rsplit('.', 1)[-1])}` {short(name)} | {a:.1f} | {min(t):.1f} | {max(t):.1f} |")
 
 
 if __name__ == "__main__":

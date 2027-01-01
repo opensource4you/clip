@@ -1,7 +1,7 @@
 # 跑 Apache DataFusion Comet 在 PR 上的測試，貢獻者不用在自己的 fork 等：
 # Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查，
 # 還有官方在合併前才跑的 sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。
-# 官方每天才跑的其他 Spark、Iceberg 版本和 Delta 測試要選 nightly 或 full 才會跑。
+# 官方每天才跑的其他 Spark、Iceberg 版本、Delta 和 Miri 測試要選 nightly 或 full 才會跑。
 # 版本、分組和參數都從要測的那個分支讀（dev/local-ci.sh 和官方的 workflow），所以 Comet 改測試時這裡不用改。
 # 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
 # 機器規格見 .github/self-hosted-runner.md
@@ -20,7 +20,7 @@ on:
         description: 分支、tag 或 commit SHA
         default: main
       suite:
-        description: 要跑哪一塊（all 是合併前要過的，nightly 是其他 Spark、Iceberg 版本和 Delta，full 是兩個都跑）
+        description: 要跑哪一塊（all 是合併前要過的，nightly 是其他 Spark、Iceberg 版本、Delta 和 Miri，full 是兩個都跑）
         type: choice
         options: [all, full, nightly, rust, comet, spark, iceberg, pyarrow, tpc, checks]
         default: all
@@ -49,7 +49,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {suite: "comet-scans-spark3.5_2.12,comet-scans-spark3.5_2.13", p: 2}
+          - {suite: "miri-spark-unsafe-rows,miri-hash-kernels", p: 2}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}

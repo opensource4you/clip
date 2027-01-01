@@ -13,7 +13,7 @@
 #   tpc        TPC-H 和 TPC-DS 的查詢結果對不對
 #   checks     格式檢查，和其他只編譯就好的檢查
 #   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、tpch、lint ...
-#   nightly    官方每天才跑的：其他 Spark 版本的 Spark SQL 和 Comet 測試、其他版本的 Iceberg、Delta。
+#   nightly    官方每天才跑的：其他 Spark 版本的 Spark SQL 和 Comet 測試、其他版本的 Iceberg、Delta、Miri。
 #              all 不包含這些
 #   full       all 加上 nightly
 #   list       印出有哪些組就結束
@@ -354,7 +354,7 @@ run_own_group() {
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
         # 測試啟動的 HDFS 預設用固定的 port (9866 等)，同時跑兩個 Comet 版本會搶，改成用沒人用的
-        if [ "${kind[$g]}" = comet ] && [ ! -e "$tree/spark/src/test/resources/hdfs-site.xml" ]; then
+        if [ "$parallel" -gt 1 ] && [ "${kind[$g]}" = comet ] && [ ! -e "$tree/spark/src/test/resources/hdfs-site.xml" ]; then
             {
                 echo '<!-- Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements. Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0 -->'
                 echo '<configuration>'

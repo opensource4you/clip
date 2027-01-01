@@ -43,7 +43,7 @@ usage() {
 選項:
   -t, --test <組>        要跑的組，可重複指定，也可以用逗號或空白分開多個。
                          可以填一種 (rust、comet、spark、iceberg、pyarrow、tpc、checks)，或其中一組 (comet-exec、sql_core-1)。
-                         nightly 是官方每天才跑的其他 Spark、Iceberg 版本和 Delta，full 是連這些全部都跑
+                         nightly 是官方每天才跑的其他 Spark、Iceberg 版本、Delta 和 Miri，full 是連這些全部都跑
   -p, --parallel <數量>  同時跑幾組 (預設: 照容器的資源算，每組 $GROUP_CPU 核、$(( GROUP_MEM_MB / 1024 )) GB)
   -c, --cpus <數量>      容器的 CPU 核心數 (預設: 系統一半；有指定 -p 時用全部)
   -m, --memory <大小>    容器的記憶體，支援單位 m, g (預設: 系統一半；有指定 -p 時用 3/4)
