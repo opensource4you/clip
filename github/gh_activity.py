@@ -76,7 +76,7 @@ nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度�
 
 多 repo 的合併規則：總分各 repo 相加；品質分把該人所有 repo 的 PR 放在一起取前 N。
 """
-import argparse, hashlib, http.client, io, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
+import argparse, glob, hashlib, http.client, io, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
@@ -1630,6 +1630,20 @@ def profile_names(users):
     return names
 
 
+def jira_reporters(jira_names):
+    """快取裡的 JIRA 單子上，名單上的人用的顯示名稱：[(login, 名字)]。帳號對得上才算，和出題的規則一樣。"""
+    out = set()
+    for path in glob.glob(os.path.join(CACHE_DIR, "jira", "*.json")):
+        try:
+            with open(path) as f:
+                j = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if j and j["reporter"].lower() in jira_names and j.get("reporter_name"):
+            out.add((jira_names[j["reporter"].lower()], j["reporter_name"]))
+    return sorted(out)
+
+
 # --- 出題的一筆資料：誰開的題目、被誰的 PR 做完 ---
 def handed_off_row(source, iid, opener, opener_login, title, url, created, body, pr):
     return {"id": iid, "source": source, "title": title, "url": url, "opener": opener, "opener_login": opener_login,
@@ -2255,8 +2269,10 @@ def main():
             t0 = time.time()
             old = store.coverage.get("people") or {}
             who = sources.People({u: ns + old.get(u, []) for u, ns in names.items()})
+            who.learn(jira_reporters(jira_names))
             try:
-                sources.collect(store, who, sorted(public), since, until, extra_lists)
+                sources.collect(store, who, sorted(public), since, until, extra_lists,
+                                sys.maxsize if a.sources_only else sources.MAIL_TEXT_MAX)
             except Exception as e:      # 這一段只是附加資料，壞了也不能賠掉前面跑好的評比
                 print(f"  PR 以外的資料沒收完（{type(e).__name__}: {e}）", file=sys.stderr)
             print(f"  {time.time() - t0:.1f}s", file=sys.stderr)

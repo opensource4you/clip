@@ -512,6 +512,33 @@ class Sources(CacheCase):
         for name, who in (("Chi-Shiang Lin", "a"), ("ChiShiang Lin", "a"), ("Ming CHEN", "b"), ("陳小明", "b"), ("Same Name", None), ("Eve", None)):
             self.assertEqual(p.find(name), who, name)
         self.assertEqual(p.find("whatever", "E"), "e")
+        p = src.People({"tom123": ["WANG SIAO MING"], "XiaoMingLi": ["XiaoMingLi"], "ken99": ["Ken Huang"], "abc": []})
+        for name, who in (("Siao-Ming(Tom) Wang", "tom123"), ("XiaoMing Li", "XiaoMingLi"), ("黃小明", None), ("abc", None)):
+            self.assertEqual(p.find(name), who, name)
+        p.learn([("KEN99", "黃小明"), ("nobody", "No Body"), ("abc", None)])
+        self.assertEqual([p.find("黃小明"), p.find("No Body")], ["ken99", None])
+
+    def test_names_from_proposals_and_jira(self):
+        store = src.Store(self.dir)
+        self.write("wiki/KAFKA.json", {"pages": {str(i): {"proposal": f"KIP-{i}", "login": "ken" if i < 9 else "amy"} for i in range(12)}})
+        mails = [("黃小明", i, "discuss") for i in range(5)] + [("Two Kips", 1, "vote"), ("Two Kips", 2, "vote")] \
+            + [("Mixed", i, "discuss") for i in range(6, 12)] + [("Announcer", i, "announce") for i in range(5)]
+        self.write("lists/dev@kafka.apache.org/2026-01.json",
+                   {"messages": [{"name": n, "proposal": f"KIP-{i}", "topic": t, "starts_thread": True} for n, i, t in mails]})
+        self.assertEqual(src.names_from_proposals(store), [("ken", "黃小明")])
+        for key, who, name in (("KAFKA-1", "Ken", "Ken H"), ("KAFKA-2", "other", "Other O")):
+            self.write(f"jira/{key}.json", {"reporter": who, "reporter_name": name})
+        self.write("jira/KAFKA-3.json", None)
+        self.assertEqual(g.jira_reporters({"ken": "ken"}), [("ken", "Ken H")])
+
+    def test_mail_texts_up_to_the_limit(self):
+        people = src.People({"alice": ["Alice Wonder"], "bob": ["Robert Builder"]})
+        with mock.patch.object(src, "fetch_json", fake_fetch):
+            for limit, n in ((1, 1), (sys.maxsize, 2)):
+                store = src.Store(self.dir)
+                src.collect_list(store, people, "dev@kafka.apache.org", "2026-12-01", "2026-12-31", [limit])
+                got = store.load("lists/dev@kafka.apache.org/2026-12.json")["messages"]
+                self.assertEqual(sum("text" in m for m in got), n)
 
     def test_only_public_lists(self):
         self.assertEqual(src.lists_of(["apache/kafka", "apache/kafka-site", "ray-project/ray"],
