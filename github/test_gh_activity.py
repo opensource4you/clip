@@ -383,6 +383,25 @@ class WholeRun(CacheCase):
         cover = json.loads(got["coverage.json"])
         self.assertEqual(cover["sources"]["list:dev@kafka.apache.org"]["status"], "ok")
 
+    def test_login_comes_from_gh_when_no_token_is_set(self):
+        seen, plain = set(), self.api.request
+
+        def request(url, headers, *rest):
+            seen.add(headers.get("Authorization"))
+            return plain(url, headers, *rest)
+        out = lambda code, text: lambda *a: subprocess.CompletedProcess(a, code, text, "")
+        with mock.patch.object(g, "_request", request), mock.patch.object(g, "TOKEN", None), \
+                mock.patch.object(g.shutil, "which", lambda name: "/bin/" + name):
+            with mock.patch.object(g, "_gh", out(1, "")), self.assertRaises(SystemExit):
+                self.run_main("--config", self.config)
+            self.assertEqual(seen, set())
+            with mock.patch.object(g, "_gh", out(0, "from-gh\n")):
+                self.run_main("--config", self.config)
+        self.assertIn("Bearer from-gh", seen)
+        self.assertLessEqual(seen, {"Bearer from-gh", None})          # None 是不用登入的 JIRA
+        kept = "".join(open(os.path.join(d, f)).read() for d, _, fs in os.walk(self.dir) for f in fs)
+        self.assertNotIn("from-gh", kept + self.err.getvalue())
+
     def test_second_run_asks_for_nothing_new_about_unchanged_prs(self):
         first = self.run_main("--config", self.config)
         n = len(self.api.log)
