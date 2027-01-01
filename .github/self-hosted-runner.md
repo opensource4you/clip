@@ -60,8 +60,9 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 
 1. 把 script 放進 repo 的一個分支。編譯、安裝 JDK、參數都寫在裡面，結果寫到 `$RESULTS_DIR`，
    可以照 [`example.sh`](scripts/long-run/example.sh) 寫，細節在 [`run.sh`](scripts/long-run/run.sh) 的開頭。
-2. 先選 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 `gcp-30c-120g` 正式跑。
-3. 跑到一半的進度在 check run「long-run #編號」，每 5 分鐘更新一次。要查別的，在同一個 repo 推 `clip-ask` 分支。
+2. 按 Run workflow，在「說明」寫這次在測什麼（必填，會變成標題，也是公開的）。repo、版本和 script 寫在結果頁最上面。
+3. 先選 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 `gcp-30c-120g` 正式跑。
+4. 跑到一半的進度在 check run「long-run #編號」，每 5 分鐘更新一次。要查別的，在同一個 repo 推 `clip-ask` 分支。
 
 script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機。
 `gcp-30c-120g` 是專用的，C2 沒有其他 workflow 在用，跑滿 12 小時估計約 US$22。C2 只有一種 CPU，不同次的效能數字才好比較。

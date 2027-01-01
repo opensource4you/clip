@@ -47,6 +47,7 @@ def main(argv):
     run = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     status = (f"結束，結束碼 {code}" if code else "被停掉" if (state / "cut").exists() else "執行中")
     summary = (f"{status}，更新於 {now:%F %T} UTC，時限 {deadline:%F %T} UTC\n\n"
+               f"- {' '.join(env['DESCRIPTION'].split())}：{env['REPO']}@{env['REVISION']} {env['SCRIPT']}（{env['MACHINE']}）\n"
                f"- run: {run}\n- load {' '.join(f'{x:.1f}' for x in os.getloadavg())}（{os.cpu_count()} 核）、"
                f"記憶體剩 {mem['MemAvailable']} / {mem['MemTotal']} GB、磁碟剩 {free:.0f} GB\n")
 
