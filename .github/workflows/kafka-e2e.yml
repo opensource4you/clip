@@ -78,7 +78,7 @@ jobs:
       KAFKA_MODE: ${{ inputs.kafka_mode }}
       MACHINE: ${{ inputs.machine }}
     steps:
-      # VM 是乾淨的 Ubuntu cloud image：補上缺的工具和 podman。
+      # VM 是乾淨的 Ubuntu cloud image，或是用 garm/image/ 做好的 clip-kafka image：補上缺的工具和 podman。
       # rootless podman 要 runner 使用者有 subuid/subgid；
       # linger 讓 /run/user/<uid> 存在，rootless podman 在 systemd service 底下需要
       - name: Prepare host
@@ -90,6 +90,15 @@ jobs:
           systemctl list-timers --all --no-pager 'apt-daily*' || true
           ls -l --time-style=long-iso /var/lib/systemd/timers/ 2>/dev/null || true
           echo "::endgroup::"
+          # clip-kafka image 裡有先抓好的東西，沒有這個檔案就是乾淨的 cloud image，兩種都能跑
+          if [ -f /etc/clip-kafka-image ]; then
+            cat /etc/clip-kafka-image
+            made=$(sed -n 's/^date=//p' /etc/clip-kafka-image)
+            days=$(( ($(date +%s) - $(date -d "$made" +%s)) / 86400 ))
+            [ "$days" -le 45 ] || echo "::warning::clip-kafka image 是 $days 天前做的，缺的東西要重新下載，可以重做了 (garm/image/README.md)"
+          else
+            echo "沒有用 clip-kafka image，全部重新下載"
+          fi
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip podman uidmap
           # kernel 的鄰居表 (ARP / NDP) 整台機器共用一張，容器裡的紀錄也算在內，預設上限 gc_thresh3 只有 1024。
@@ -123,7 +132,16 @@ jobs:
             rest=$(( mem_gb - cpus * 3 / 2 - 16 ))
             [ "$rest" -lt "$tmpfs_gb" ] && tmpfs_gb=$rest
           fi
+          # clip-kafka image 先建好的 ducker image 就在這個目錄。掛上 tmpfs 會把它蓋住，
+          # 所以先改名，再設成唯讀的 additional image store，build 一樣吃得到快取
+          baked="$HOME/.local/share/containers/storage-image"
+          conf="$HOME/.config/containers/storage.conf"
           if [ "$tmpfs_gb" -ge 32 ]; then
+            if [ -d "$graph/overlay-images" ]; then
+              mv "$graph" "$baked"
+              mkdir -p "${conf%/*}"
+              printf '[storage]\ndriver = "overlay"\n[storage.options]\nadditionalimagestores = ["%s"]\n' "$baked" > "$conf"
+            fi
             mkdir -p "$graph"
             sudo mount -t tmpfs -o "size=${tmpfs_gb}g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$graph"
             echo "容器儲存放在 tmpfs：${tmpfs_gb}GB (記憶體 ${mem_gb}GB、${cpus} 核心)"
@@ -138,6 +156,7 @@ jobs:
             echo "::warning::tmpfs 上的容器儲存不是 overlay，改回放在磁碟上"
             podman system reset -f || true
             sudo umount "$graph"
+            [ ! -d "$baked" ] || { rm -f "$conf"; rmdir "$graph"; mv "$baked" "$graph"; }
             tmpfs_gb=0
             podman info --format 'storage={{.Store.GraphDriverName}} on {{.Store.GraphRoot}}'
           fi
@@ -275,6 +294,16 @@ jobs:
               sed -Ei 's/^docker_build_memory_limit="[0-9]+[mMgG]"$/docker_build_memory_limit="16g"/' tests/docker/ducker-ak
               echo "native: docker_build_memory_limit 改成 16g"
             fi
+          fi
+          # clip-kafka image 裡有先抓好的舊版 Kafka：開一個只聽本機的下載站給 Dockerfile 的 KAFKA_MIRROR 用，
+          # 站上沒有的檔案它會去 S3 拿。ducker-ak 從 3.9 到 trunk 都會把環境變數 docker_args 接到 build 的參數後面
+          # (DOCKER_BUILD_ARGS 是 4.4 才有的)。Dockerfile 沒有 KAFKA_MIRROR 時 podman 只會印一行提醒
+          if [ -d /opt/kafka-packages ]; then
+            python3 ../clip/.github/scripts/kafka/old_releases_mirror.py /opt/kafka-packages 8099 > ../mirror.log 2>&1 &
+            mirror=$!
+            trap 'kill "$mirror" 2>/dev/null || true; cat ../mirror.log || true' EXIT
+            timeout 20 bash -c 'until (: < /dev/tcp/127.0.0.1/8099) 2> /dev/null; do sleep 0.2; done'
+            export docker_args="${DOCKER_BUILD_ARGS:-} --network=host --build-arg KAFKA_MIRROR=http://127.0.0.1:8099"
           fi
           # image 的內容只取決於 tests/docker 和 JDK，tag 用 tests/docker 的 tree hash 加上 JDK，
           # 不同 commit 只要 tests/docker 沒變就共用同一個 image，build 時整個吃快取

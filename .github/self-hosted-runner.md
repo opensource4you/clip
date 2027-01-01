@@ -65,7 +65,9 @@ comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-c
 
 ## VM 上有什麼
 
-VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-ci 都沒有另外做映像檔，缺的東西由 workflow 自己裝：
+VM 是 Ubuntu 26.04 cloud image（根目錄是 ext4），缺的東西由 workflow 自己裝。comet-ci 用自己的映像檔。
+kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多，做法見 [`garm/image/README.md`](../garm/image/README.md)。
+乾淨的 image 是這樣：
 
 - 映像檔本來就有：python3、tar、curl。OpenStack 的還有 unzip，GCP 的沒有。
 - workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，JDK 由 `actions/setup-java` 裝。
@@ -76,7 +78,7 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-c
   - 4.2 以後（含 trunk）的 ducker-ak 會自動偵測 docker 或 podman，用 podman 就能跑。
     3.9 到 4.1 的 ducker-ak 只會呼叫 docker，workflow 用 `.github/scripts/kafka/docker-shim.sh` 轉給 podman。
   - build 用的 JDK：Gradle 9.1 以後用 25，更舊的分支（3.9 到 4.1）用 21。
-- 每次都是新的 VM，所以沒有 Gradle cache，e2e 的 ducker 映像檔也每次重新 build。
+- 每次都是新的 VM，所以除非用上面說的 image，不然沒有 Gradle cache，e2e 的 ducker 映像檔也每次重新 build。
 
 ## comet-ci
 
