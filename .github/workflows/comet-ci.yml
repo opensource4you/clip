@@ -8,7 +8,7 @@
 # 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: comet-ci
-run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.suite }}${{ inputs.machine != 'gcp-64c-256g' && format(' {0}', inputs.machine) || '' }}"
+run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.groups || inputs.suite }}${{ inputs.machine != 'gcp-64c-256g' && format(' {0}', inputs.machine) || '' }}"
 
 on:
   workflow_dispatch:
@@ -24,6 +24,9 @@ on:
         type: choice
         options: [all, full, nightly, rust, comet, spark, iceberg, pyarrow, tpc, checks]
         default: all
+      groups:
+        description: 只跑其中幾組，用逗號分開，例如 sql_core-1,comet-exec-spark4.0_2.13（填了就不看上面的 suite）
+        default: ''
       # 名字是 <在哪裡>-<核數>-<記憶體>，對應的 scale set 寫在 job 的 runs-on
       #   gcp-64c-256g：all 大約 1 小時
       #   gcp-128c-512g：跑 full 或 nightly 時用。只跑 all 不會比較快，因為最久的一組就要快 1 小時
@@ -35,6 +38,7 @@ on:
 
 permissions:
   contents: read
+  checks: write   # 進度表，見 .github/scripts/comet/progress.py
 
 jobs:
   comet:
@@ -48,14 +52,16 @@ jobs:
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
-      SUITE: ${{ inputs.suite }}
+      SUITE: ${{ inputs.groups || inputs.suite }}
+      MACHINE: ${{ inputs.machine }}
       # 每組大約用 2 核、9 GB。all 在 64 核同時跑 14 組就夠，再多也要等最久的那組；12 組會排不下
-      PARALLEL: ${{ inputs.machine == 'gcp-128c-512g' && 44 || (inputs.suite == 'full' || inputs.suite == 'nightly') && 22 || 14 }}
+      PARALLEL: ${{ inputs.machine == 'gcp-128c-512g' && 44 || (inputs.groups || inputs.suite == 'full' || inputs.suite == 'nightly') && 22 || 14 }}
     steps:
       - name: Validate inputs
         run: |
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$BRANCH" =~ ^[A-Za-z0-9._/#@+-]+$ && "$BRANCH" != -* ]] || { echo "::error::bad branch"; exit 1; }
+          [[ "$SUITE" =~ ^[A-Za-z0-9._,\ -]+$ && "$SUITE" != -* ]] || { echo "::error::groups 只能是組的名字，用逗號分開"; exit 1; }
           echo "runner: $RUNNER_NAME"
 
       # 測試在容器裡跑，環境跟 comet/test-comet.sh 一樣，不受 VM 的 Ubuntu 版本影響（26.04 的 Python 3.14 會讓 Spark 的測試失敗）
@@ -71,6 +77,16 @@ jobs:
             .github/scripts
             comet
           persist-credentials: false
+
+      # 跑到哪裡、失敗哪幾組，寫在 run 頁面左邊的「進度 #<編號>」。只有這支拿得到 token
+      - name: Progress
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I clip/.github/scripts/comet/progress.py create
+          nohup python3 -I clip/.github/scripts/comet/progress.py watch "$PWD/logs" > progress.log 2>&1 &
+          echo $! > progress.pid
 
       - name: Fetch comet
         run: |
@@ -96,9 +112,11 @@ jobs:
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
           # 同時跑 PARALLEL 組，其他的等前面跑完。留 6 GB 給系統
           # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
+          # 每個 sbt 都要用好幾個，同時跑很多組時預設的 128 個不夠，sbt 會開不起來
+          sudo sysctl -w fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=1048576
           work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
           echo "工作目錄: $work"
-          sudo COMET_CI_USAGE=1 COMET_CI_TIMEOUT=110 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
+          sudo COMET_CI_USAGE=1 COMET_CI_PRIVATE_TMP=1 COMET_CI_TIMEOUT=110 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
             -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 6144 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet"
 
       - name: Summary
@@ -125,6 +143,18 @@ jobs:
             out/usage.tsv
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Finish progress
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status == 'cancelled' && 'cancelled' || steps.tests.outcome == 'success' && 'success' || 'failure' }}
+        run: |
+          kill "$(cat progress.pid)" || true
+          cat progress.log
+          [ -d out ] || mv logs/*/ out || mkdir -p out
+          python3 -I clip/.github/scripts/comet/progress.py finish out "$RESULT"
 
       - name: Mark failed
         if: steps.tests.outcome == 'failure'

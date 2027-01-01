@@ -158,6 +158,14 @@ flags=(--rm --init --stop-timeout=0 --cpus="$TARGET_CPU" --memory="$TARGET_MEM" 
     -e COMET_CI_TIMEOUT="${COMET_CI_TIMEOUT:-0}"
     -e COMET_CI_PREPARE="$PREPARE")
 
+# 讓每組有自己的 /tmp，見 run_tests.sh。rootless 時這個權限只在自己的 user namespace 裡有用；用 root 跑時只在 CI 用完就刪的機器上給
+if [ "$(id -u)" -ne 0 ] || [ "${COMET_CI_PRIVATE_TMP:-0}" = 1 ]; then flags+=(--cap-add SYS_ADMIN); fi
+[ "${COMET_CI_PRIVATE_TMP:-0}" = 0 ] || flags+=(--security-opt apparmor=unconfined)
+# sbt 每個都要用好幾個，同時跑很多組時預設的 128 個不夠
+if [ "$PARALLEL" -gt 14 ] && [ "$(cat /proc/sys/fs/inotify/max_user_instances)" -lt 1024 ]; then
+    echo "⚠️  同時跑這麼多組要先調高上限: sudo sysctl -w fs.inotify.max_user_instances=8192"
+fi
+
 if [ "$LIST" = true ]; then
     podman run "${flags[@]}" "$IMAGE" bash /clip/run_tests.sh /source_ro /tmp/out list
     exit

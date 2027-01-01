@@ -63,7 +63,10 @@ def read_group(out, group):
 def tail(path, lines=40):
     if not path.is_file():
         return "（沒有 log）"
-    text = path.read_text(errors="replace").splitlines()[-lines:]
+    text = path.read_text(errors="replace").splitlines()
+    # 整個 suite 沒跑起來時，原因在中間，不在最後幾行
+    aborted = [line for i, t in enumerate(text) if "*** ABORTED ***" in t for line in [*text[i:i + 12], "..."]]
+    text = aborted[:60] + text[-lines:]
     return re.sub(r"\x1b\[[0-9;]*m", "", "\n".join(text)).replace("```", "'''")
 
 

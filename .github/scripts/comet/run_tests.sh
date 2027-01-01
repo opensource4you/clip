@@ -29,6 +29,7 @@
 #
 # 輸出目錄裡會有:
 #   status.tsv     每組一行: 名稱、passed/failed、秒數
+#   progress.tsv   現在的狀況，每行一個: preparing/running/waiting、名稱、從什麼時候開始 (epoch 秒)
 #   usage.tsv      每 5 秒一行: 時間、階段、記憶體 (MB)、磁碟 (GB)、CPU (%)、有工作在等 CPU 和等磁碟的時間 (%)
 #   logs/          每組的完整 log
 #   reports/       每組的 JUnit XML (rust 和檢查沒有，看 log)
@@ -117,10 +118,10 @@ for want in "$@"; do
     esac
 done
 [ ${#groups[@]} -gt 0 ] || { echo "::error::這個分支沒有「$*」的測試，可能太舊，要先跟 main 同步"; exit 1; }
-# 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
-slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
-    sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst
-    delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
+# 久的先開始，最後才不會只剩一兩組在跑。順序照 2027-01-01 全部一起跑 (128 核) 的實測，不在裡面的 (新加的組) 放最後
+slow_first=(sql_core-1 sql_core-4 sql_core-3 sql_core-2 comet-expressions sql_hive-1 sql_hive-3 comet-exec iceberg-extensions
+    sql_hive-4 comet-scans tpcds iceberg-shard-1 iceberg-shard-2 rust iceberg-shard-3 comet-shuffle iceberg-shard-4
+    delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 pyarrow-udf-spark-4.0 sql_hive-2 tpch delta-build-gate catalyst)
 sorted=()
 # 其他版本的照預設版本的那組排
 for b in "${slow_first[@]}"; do
@@ -292,8 +293,23 @@ prepare_version() {
 
 # --- 測試 -------------------------------------------------------------------
 
-# 卡住的測試不要讓整台機器一直等它
-limited() { timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" "$@"; }
+# 官方每組各用一台機器，所以有的測試把檔案寫在 /tmp 底下固定的名字，同時跑兩組就會互相蓋到。
+# 讓每組有自己的 /tmp，要容器有 SYS_ADMIN (test-comet.sh 會給)，測試本身拿不到這個權限
+private_tmp=""
+if [ "$parallel" -gt 1 ]; then
+    # shellcheck disable=SC2016  # 換好 /tmp 才展開
+    if unshare -m bash -c 'mount --bind "$0" /tmp && setpriv --bounding-set=-sys_admin true' "$out" 2> /dev/null; then private_tmp=1
+    else echo "不能讓每組有自己的 /tmp，同時跑的組可能互相影響"; fi
+fi
+# limited <組> <指令>...: 卡住的測試不要讓整台機器一直等它，超過時間就停掉
+limited() {
+    local tmp="$work/tmp/$1"; shift
+    if [ -z "$private_tmp" ]; then timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" "$@"; return; fi
+    rm -rf "$tmp"; mkdir -p "$tmp"; chmod 1777 "$tmp"
+    # shellcheck disable=SC2016  # 換好 /tmp 才展開
+    timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" unshare -m \
+        bash -c 'mount --bind "$0" /tmp && exec setpriv --bounding-set=-sys_admin -- "$@"' "$tmp" "$@"
+}
 
 # 官方 pr_build_linux.yml 裡的 job
 run_own_group() {
@@ -303,7 +319,7 @@ run_own_group() {
     # apt-get 等別組裝完；update-alternatives 換 gcc、npm install -g 和 git config --global 都只影響這一組
     rm -rf "$bin"; mkdir -p "$tree" "$bin"
     # shellcheck disable=SC2016  # 寫進檔案，執行時才展開
-    printf '#!/bin/bash\nexec flock /tmp/apt-get.lock /usr/bin/apt-get "$@"\n' > "$bin/apt-get"
+    printf '#!/bin/bash\nexec flock "%s" /usr/bin/apt-get "$@"\n' "$work/apt-get.lock" > "$bin/apt-get"
     # shellcheck disable=SC2016
     printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do\n  case $1 in --install | --slave) ln -sf "$4" "$(dirname "$0")/$3"; shift 4 ;; *) shift ;; esac\ndone\n' > "$bin/update-alternatives"
     chmod +x "$bin"/*
@@ -337,12 +353,21 @@ run_own_group() {
         # libcomet 旁邊還有一個給 CometNativeUdfSuite 用的 libcomet_test_udfs
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
+        # 測試啟動的 HDFS 預設用固定的 port (9866 等)，同時跑兩個 Comet 版本會搶，改成用沒人用的
+        if [ "$parallel" -gt 1 ] && [ "${kind[$g]}" = comet ] && [ ! -e "$tree/spark/src/test/resources/hdfs-site.xml" ]; then
+            {
+                echo '<!-- Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements. Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0 -->'
+                echo '<configuration>'
+                printf '  <property><name>dfs.datanode.%s</name><value>127.0.0.1:0</value></property>\n' address http.address ipc.address
+                echo '</configuration>'
+            } > "$tree/spark/src/test/resources/hdfs-site.xml" || return 1
+        fi
         # Delta 的步驟從官方編譯的位置拿
         [ "${kind[$g]}" != delta ] || { mkdir -p "$tree/native/target/ci" && cp "$comet/native/target/ci/"lib*.so "$tree/native/target/ci/"; } || return 1
         cp -a --reflink=auto "$m2" "$tree/.clip-m2" || return 1
         export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$tree/.clip-m2"
     fi
-    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && limited bash "$bin/steps.sh"
+    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && limited "$g" bash "$bin/steps.sh"
 }
 
 # 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份。
@@ -379,7 +404,7 @@ run_group() {
         if [ $what = own ]; then
             ( run_own_group "$g" "$tree" )
         else
-            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" limited "${local_ci[@]}" "$what" ${v:+"$v"} "$target"
+            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" limited "$g" "${local_ci[@]}" "$what" ${v:+"$v"} "$target"
         fi > "$out/logs/$name.log" 2>&1
         code=$?; [ "$code" -eq 0 ] || result=failed
         [[ "$code" != 124 && "$code" != 137 ]] || echo "::error::$name 跑超過 ${COMET_CI_TIMEOUT:-0} 分鐘或被砍掉" | tee -a "$out/logs/$name.log"
@@ -398,6 +423,7 @@ run_group() {
     fi
     rm -f "$marker"
     [ -z "$temp" ] || rm -rf "$temp" "${work:?}/bin/$g"
+    rm -rf "${work:?}/tmp/$g"
     printf '%s\t%s\t%s\n' "$name" "$result" $(( SECONDS - start )) >> "$out/status.tsv"
     say "$name $([ $result = passed ] && echo ✅ 通過 || echo ❌ 失敗)，$(( (SECONDS - start + 30) / 60 )) 分鐘"
 }
@@ -407,9 +433,20 @@ run_group() {
 # 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
 # sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
 slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
-declare -A running=() slice_of=() preparing=() ready=()
+declare -A running=() slice_of=() preparing=() ready=() since=()
 load=()
 for (( i = 0; i < slices; i++ )); do load[i]=0; done
+
+# 現在的狀況，給 progress.py 看
+note_progress() {
+    local pid
+    {
+        for pid in "${!preparing[@]}"; do printf 'preparing\t%s\t%s\n' "${preparing[$pid]}" "${since[$pid]}"; done
+        for pid in "${!running[@]}"; do printf 'running\t%s\t%s\n' "${running[$pid]}" "${since[$pid]}"; done
+        [ "${#pending[@]}" -eq 0 ] || printf 'waiting\t%s\t0\n' "${pending[@]}"
+    } > "$out/progress.tsv.new"
+    mv "$out/progress.tsv.new" "$out/progress.tsv"
+}
 
 # 等到有一組，或一個準備工作做完
 wait_one() {
@@ -454,12 +491,13 @@ start_group() {
         [ "$slices" -eq 0 ] || taskset -cp "$(( slice * 8 ))-$(( slice * 8 + 7 ))" "$BASHPID" > /dev/null
         run_group "$g"
     ) &
-    running[$!]=$g
+    running[$!]=$g since[$!]=$(date +%s)
     [ "$slices" -eq 0 ] || { slice_of[$!]=$slice; load[slice]=$(( load[slice] + 1 )); }
 }
 
 # --- 開始 -------------------------------------------------------------------
 
+{ printf 'preparing\tcomet\t%s\n' "$(date +%s)"; printf 'waiting\t%s\t0\n' "${groups[@]}"; } > "$out/progress.tsv"
 [ "${#comet_groups[@]}${#iceberg_groups[@]}${#spark_groups[@]}${#versions[@]}" = 0000 ] || prepare comet
 
 # 編譯 Iceberg 這些組要的測試
@@ -502,8 +540,10 @@ start_prepares() {
     local name rest=()
     for name in "${to_prepare[@]}"; do
         if [ -z "${after[$name]:-}" ] || [ -n "${ready[${after[$name]}]:-}" ]; then
-            if [ "$slices" -gt 0 ]; then run_prepare "$name" & preparing[$!]=$name; continue; fi
-            if [ "${#preparing[@]}" -eq 0 ]; then run_prepare "$name" & preparing[$!]=$name; continue; fi
+            if [ "$slices" -gt 0 ] || [ "${#preparing[@]}" -eq 0 ]; then
+                run_prepare "$name" & preparing[$!]=$name since[$!]=$(date +%s)
+                continue
+            fi
         fi
         rest+=("$name")
     done
@@ -546,6 +586,7 @@ while :; do
         if [ "${#running[@]}" -lt "$limit" ] && can_start "$g"; then start_group "$g"; else rest+=("$g"); fi
     done
     pending=("${rest[@]}")
+    note_progress
     [ "$(( ${#running[@]} + ${#preparing[@]} ))" -gt 0 ] || break
     wait_one
     start_prepares
