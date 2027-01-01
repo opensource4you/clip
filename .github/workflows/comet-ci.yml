@@ -35,10 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {suite: "comet-exec-spark3.5_2.12,comet-expressions-spark3.5_2.12,comet-scans-spark3.5_2.12", p: 1}
-          - {suite: "comet-exec-spark3.5_2.13,comet-expressions-spark3.5_2.13,comet-scans-spark3.5_2.13", p: 1}
-          - {suite: "comet-exec-spark4.0_2.13,comet-expressions-spark4.0_2.13,comet-scans-spark4.0_2.13", p: 1}
-          - {suite: "comet-exec-spark4.2_2.13,comet-expressions-spark4.2_2.13,comet-scans-spark4.2_2.13", p: 1}
+          - {suite: "iceberg-shard-1-1.9,iceberg-shard-2-1.9,iceberg-shard-3-1.9", p: 1}
+          - {suite: "iceberg-shard-1-1.10,iceberg-shard-2-1.10,iceberg-shard-3-1.10", p: 1}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
