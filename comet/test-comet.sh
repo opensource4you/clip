@@ -2,7 +2,7 @@
 
 # 在 Podman 容器裡跑 Apache DataFusion Comet 在 PR 上的測試，不動本機的專案目錄。四種用法：
 #   1. 完整測試：./test-comet.sh
-#      Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC 和各種檢查，照機器的核心和記憶體自動決定同時跑幾組
+#      Rust、Comet 自己的測試、Spark SQL、Iceberg、PyArrow UDF、TPC 和各種檢查，照機器的核心和記憶體自動決定同時跑幾組
 #   2. 指定組：./test-comet.sh -t sql_core-1
 #   3. 自己決定同時跑幾組：./test-comet.sh -p 6
 #   4. 互動模式：./test-comet.sh -s
@@ -37,12 +37,12 @@ usage() {
     cat <<USAGE
 用法: $me [選項] [本機的 Comet 目錄]
 
-什麼都不帶時全部都跑：Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查。
+什麼都不帶時全部都跑：Rust、Comet 自己的測試、Spark SQL、Iceberg、PyArrow UDF、TPC-H、TPC-DS 和格式檢查。
 第一次要下載依賴、從頭編譯，會等比較久；之後只編譯有改的部分。
 
 選項:
   -t, --test <組>        要跑的組，可重複指定，也可以用逗號或空白分開多個。
-                         可以填一種 (rust、comet、spark、iceberg、tpc、checks)，或其中一組 (comet-exec、sql_core-1)
+                         可以填一種 (rust、comet、spark、iceberg、pyarrow、tpc、checks)，或其中一組 (comet-exec、sql_core-1)
   -p, --parallel <數量>  同時跑幾組 (預設: 照容器的資源算，每組 $GROUP_CPU 核、$(( GROUP_MEM_MB / 1024 )) GB)
   -c, --cpus <數量>      容器的 CPU 核心數 (預設: 系統一半；有指定 -p 時用全部)
   -m, --memory <大小>    容器的記憶體，支援單位 m, g (預設: 系統一半；有指定 -p 時用 3/4)
@@ -171,7 +171,9 @@ exec 9> /work/.lock
 flock -n 9 || { echo "錯誤: 另一個 test-comet 正在用同一個工作目錄，等它跑完，或用 -w 換一個"; exit 1; }
 git config --global --replace-all safe.directory "*"
 mkdir -p /work/comet
+echo "複製 Comet 的原始碼"
 rsync -rlpD --checksum --delete --filter=":- .gitignore" --exclude=/dev/.clip-local-ci-prepare.sh /source_ro/ /work/comet/
+echo "安裝或更新 Rust (第一次要下載，會等幾分鐘)"
 rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update > /tmp/rustup.log 2>&1 || cat /tmp/rustup.log
 rustup default stable > /dev/null 2>&1
 cd /work

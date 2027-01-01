@@ -2,8 +2,8 @@
 
 ## 源來適你 Dashboard
 
-網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 每 30 分鐘產生一次。推到 main 也會立刻重做。
-GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸發下一次。
+網址 https://opensource4you.github.io/clip/ ，由 `community-prs` workflow 產生。推到 main 會立刻重做。
+GitHub 的排程常被跳過，實測一天只跑約 4 次。急的時候到 Actions 的 `community-prs` 按 Run workflow。
 
 | 檔案 | 做什麼 |
 | --- | --- |
@@ -15,6 +15,9 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | `fellowship.py`、`web/fellowship.css` | Fellowship 那頁，讀 [readme 的提名紀錄](https://github.com/opensource4you/readme/tree/main/fellowship) |
 | `web/me.html` | 舊的個人頁網址，轉到 Open PR 只看那個人 |
 | `web/shell.js` | 每一頁都有的「說明」和顏色按鈕 |
+| `gh_activity.py`、`community_sources.py` | 評比每個人的貢獻，順便把抓到的資料存成快取。後者負責 PR 以外的來源 |
+| `contributions.json` | 演講、辦活動這類抓不到的貢獻，手動記 |
+| `test_gh_activity.py` | 上面這些的測試，用假資料 |
 | `gcp_cost.html`、`gcp_cost_import.py`、`gcp_costs/` | GCP 花費那頁 |
 
 在自己電腦上看：`python3 community_prs.py --people brandboat,m1a2st --repo apache/kafka --out prs.html`，需要先 `gh auth login`。
@@ -30,7 +33,7 @@ GitHub 的排程常被跳過，所以每次更新完會自己等 30 分鐘再觸
 | 搜尋 | `?q=streams -draft` |
 | 只看一個人 | `?view=queue&who=m1a2st`，會寫每個 PR 的下一步 |
 
-某一頁這次做不出來時，會先沿用線上的舊版，其他頁照常更新，run 最後會變紅。網頁超過 3 小時沒更新時，頁面上會自己說。
+某一頁這次做不出來時，會先沿用線上的舊版，其他頁照常更新，run 最後會變紅。網頁超過 12 小時沒更新時，頁面上會自己說。
 
 ## kudos.json
 
@@ -47,7 +50,7 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 - 只看最近 60 天的 PR 和 review。
 - 每人 2 到 3 句，講具體的貢獻：修好的 bug、做出的功能、review 時抓到的真問題。
 - 不寫數量或排名，修錯字這類太小的不寫。
-- 舊 PR 上的留言不寫：`kudos_candidates.py` 預設不收窗開始前一年以上就開的 PR 上的 review（`--old-pr-days`）。素材裡 review 行會標出 PR 開的日期，沒有標題的 PR 寫句子前要先打開看。
+- 舊 PR 上的留言不寫：`kudos_candidates.py` 預設不收窗開始前一年以上就開的 PR 上的 review（`--old-pr-days`）。素材裡 review 行會標出 PR 開的日期，沒有標題的 PR（還沒跑過 `--backfill` 的舊資料）寫句子前要先打開看。
 - review 句子照留言的語氣寫：只是提問、作者還沒回的，寫「追問」或「點出」，不要寫成「發現」。
 - 句子是人（或 Claude）讀過 PR 後寫的，不是程式產生的。
 
@@ -63,3 +66,50 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 4. 推上 main 後 community-prs workflow 會重新部署。
 
 素材只會到快取裡最新的資料，所以 `gh_activity.py --cache-push` 多久推一次，決定了字卡能多新。
+
+## gh_activity.py 的快取
+
+在 `~/.cache/gh_activity/`，備份在 clip Release 的附件。要看一個人在開源上做了什麼，讀這些就夠：
+
+| 檔案 | 內容 |
+| --- | --- |
+| `pr/*.json` | 一個 PR 一個檔。`pr` 是作者、標題、狀態、日期、增刪行數，`data` 是留言、review 全文 |
+| `issues/<repo>.json` | 被 merge 的 PR 做完的題目：誰開的、誰做完的。GitHub issue 和 JIRA 都有 |
+| `jira/*.json` | JIRA 單子的回報者、標題、描述 |
+| `lists/dev@<專案>.apache.org/<月>.json` | dev mailing list 上每封信的主題、日期、寫的人，投票的信有 `vote`。名單上的人另外存他自己寫的內文 |
+| `wiki/<space>.json` | Kafka 的 KIP、Airflow 的 AIP：誰提的、哪天提的 |
+| `releases/<repo>.json` | GitHub release 是誰發的。Kafka 這類不用 GitHub release 的，看 mailing list 上 `[VOTE]`、`[ANNOUNCE]` 是誰發的 |
+| `coverage.json` | 上面這些來源抓齊了哪段日期、缺什麼 |
+
+判斷之前先看兩件事：
+
+- **先看 `coverage.json`**：`failed`、`partial` 是沒抓到，不是那個人沒做。mailing list 和 wiki 抓不到時會直接跳過，下次再補。
+- **mailing list 和 wiki 是用名字認人**：名字來自 GitHub 個人頁和 commit，對不上或同名的 `login` 會是 null。`coverage.json` 的 `people` 列了每個人用哪些名字去對，沒有名字的人一定對不到。
+
+演講、辦活動、在 Slack 或線下帶人這些沒有地方可以抓，寫在 `contributions.json`，只寫公開的，一筆一行：
+
+```json
+{"user": "<login>", "date": "2026-12-29", "kind": "talk", "what": "在哪裡講了什麼", "url": "https://..."}
+```
+
+`kind` 用 `talk`、`organize`、`mentor`、`release`、`other`。這些資料和 `contributions.json` 都不影響分數。
+
+### 常用指令
+
+```bash
+python3 gh_activity.py --config people_all.json --cache-pull --cache-push   # 拉、跑、推
+python3 gh_activity.py --backfill                                           # 舊 PR 補作者、標題、大小，跑一次就好
+python3 gh_activity.py --config people_all.json --sources-only              # 只補抓 mailing list、wiki
+```
+
+### 上傳的只有公開內容
+
+附件任何人都能下載，所以 `--cache-push` 只傳確定公開的：
+
+- 只擋不公開的 repo（目前是 kafka-private），其他全部上傳。哪些 repo 公開，是上傳當下跟 GitHub 問的。
+- 舊檔案沒記來源的，用檔名回推是哪個 repo、哪個 PR 的，沒有留言的空檔案也認得出來。真的推不出來的才留在本機，螢幕上會列出幾個。
+- 還沒送出的 review、還沒發布的 release 草稿、事件紀錄裡屬於別的 repo 的那幾筆會先拿掉。
+- 不收 `private@` 這類 list，不存 email 位址。
+- 打包完會整個重讀檢查一遍。有一個檔案不對，或問不到 repo 是不是公開，就整個不上傳，原本的附件不動。
+
+新增一種快取檔案或欄位時，要在 `_public_view`（`gh_activity.py`）或 `public_view`（`community_sources.py`）裡寫明，沒寫的預設不會上傳。改完跑 `python3 -m unittest test_gh_activity`。

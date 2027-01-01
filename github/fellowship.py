@@ -94,8 +94,14 @@ def spans(months):
     return "、".join(label(a) + ("" if a == b else f" 到 {label(b, a // 12 != b // 12)}") + " 月" for a, b in runs)
 
 
-def money(n):
-    return f'<b class="amt{" more" if n > BASE else ""}">{n} 萬</b>'
+def raised(f, m):
+    """title="" text for a month above BASE: when it was nominated and by whom"""
+    return "、".join(f"{n['date']} {n['by']} 提名" for n in f["nominations"] if number(n["date"]) == m)
+
+
+def money(f, m):
+    n = f["amounts"][m]
+    return f'<b class="amt more" title="{esc(raised(f, m))}">{n} 萬</b>' if n > BASE else f'<b class="amt">{n} 萬</b>'
 
 
 def table(name, fellows, cols, now):
@@ -106,14 +112,15 @@ def table(name, fellows, cols, now):
     for track, people in sorted(tracks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         rows.append(f'<tr class="track"><th colspan="{2 + (len(cols) or 1)}" scope="rowgroup"><span class="stay"><a href="{REPO}/tree/main/fellowship/{esc(track)}" target="_blank" rel="noopener">{esc(track)}</a> <small>{len(people)} 人</small></span></th></tr>')
         for f in sorted(people, key=lambda f: (f["months"][0], f["login"].lower())):
-            noms = "".join(f'<div>{esc(n["date"])} <small>{esc(n["by"])}</small></div>' for n in f["nominations"])
-            cells = "".join(f'<td class="mo{" now" if m == now else ""}">{money(f["amounts"][m]) if m in f["amounts"] else ""}</td>' for m in cols)
+            # one date a person: the nomination that made them a fellow. One that only raised a month is in that month's title
+            nom = next((n for n in f["nominations"] if "level" in n), f["nominations"][0])
+            cells = "".join(f'<td class="mo{" now" if m == now else ""}">{money(f, m) if m in f["amounts"] else ""}</td>' for m in cols)
             if not cols:
-                more = "、".join(f"{m % 12 + 1} 月 {f['amounts'][m]} 萬" for m in f["months"] if f["amounts"][m] > BASE)
+                more = "、".join(f'<span title="{esc(raised(f, m))}">{m % 12 + 1} 月 {f["amounts"][m]} 萬</span>' for m in f["months"] if f["amounts"][m] > BASE)
                 cells = f'<td>{spans(f["months"])}，每月 {min(f["amounts"].values())} 萬{f"（{more}）" if more else ""}</td>'
             rows.append(f'<tr><td class="who"><a href="https://github.com/{esc(f["login"])}" target="_blank" rel="noopener">{esc(f["login"])}</a> '
                         f'<a class="why" href="{esc(f["url"])}" target="_blank" rel="noopener" aria-label="看事蹟：{esc(f["login"])}">看事蹟</a></td>'
-                        f'<td class="nom">{noms}</td>{cells}</tr>')
+                        f'<td class="nom">{esc(nom["date"])} <small>{esc(nom["by"])}</small></td>{cells}</tr>')
     return (('<p class="hint" id="swipe" hidden>左右滑可以看其他月份。</p>' if cols else "") + f'<div class="scroll{" months" if cols else ""}" tabindex="0" role="region" aria-label="{name}"><table class="fellows"><thead><tr><th>fellow</th><th>提名</th>'
             f'{heads}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 

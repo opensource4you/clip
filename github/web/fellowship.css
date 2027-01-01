@@ -1,11 +1,13 @@
 /* 只有 Fellowship 頁用 */
 body{max-width:1300px} main{padding-bottom:60px} .notes{margin:0;padding-left:18px;color:var(--muted);font-size:13px} .notes li{margin:0 0 6px}
 .big{font-size:18px;margin:0 0 6px} .scroll+.big{margin-top:32px} .hint{margin:0 0 10px;color:var(--muted)} .scroll{overflow-x:auto}
-.fellows small{color:var(--muted);font-weight:400} .fellows td{vertical-align:middle} .track th{background:var(--grp);font-size:15px;box-shadow:inset 4px 0 0 var(--link);padding-left:14px}
-.fellows td.who{white-space:nowrap;padding-left:14px} .who a:first-child{font-weight:600} .why{font-size:12px;margin-left:8px} .nom{white-space:nowrap}
+.fellows small{color:var(--muted);font-weight:400} .fellows td{vertical-align:middle} .track th{background:var(--grp);font-size:16px;box-shadow:inset 4px 0 0 var(--link);padding:12px 10px 9px 14px}
+/* 專案是標題（一般文字色），人是縮排的藍色連結，不然兩種分不出來 */
+.track a{color:var(--fg);text-decoration:none;font-weight:700} .track a:hover{text-decoration:underline}
+.fellows td.who{white-space:nowrap;padding-left:30px} .fellows .why{font-size:12px;margin-left:8px;color:var(--muted)} .nom{white-space:nowrap}
 .fellows .mo{text-align:center;width:72px;white-space:nowrap;padding:5px 1px} .mo.now{box-shadow:inset 2px 0 0 var(--link),inset -2px 0 0 var(--link)} th.mo.now{background:var(--link);color:var(--bg)}
 .amt{display:block;font-weight:400;padding:2px 0;background:var(--info-bg);color:var(--info-fg)} .amt.more{background:var(--ok-bg);color:var(--ok-fg);font-weight:700}
 /* 月份多到放不下時左右滑，名字留在左邊；.mo::before 撐住每格最小寬度 */
 .months{overscroll-behavior-x:contain} .months th:first-child:not([colspan]),.months td.who{position:sticky;left:0;z-index:1} .months td.who{background:var(--panel)} .stay{position:sticky;left:14px;display:inline-block}
 .months th.mo::before{content:"";display:block;width:70px} th.mo small{display:block;font-size:11px;line-height:1.1;color:inherit!important}
-@media (max-width:700px){.months th.mo::before{width:40px} .fellows .mo{width:42px;font-size:12px} .mo span,.nom,.fellows thead th:nth-child(2){display:none} .why{display:block;margin:2px 0 0}}
+@media (max-width:700px){.months th.mo::before{width:40px} .fellows .mo{width:42px;font-size:12px} .mo span,.nom,.fellows thead th:nth-child(2){display:none} .fellows .why{display:block;margin:2px 0 0} .fellows td.who{padding-left:22px}}

@@ -21,9 +21,9 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
-| comet-ci    | `comet-ci-gcp`    | `n2-standard-32`（Intel），32 核 / 128 GB | 1 |
+| comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 32 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 64 核，不會互相搶。
 Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核）。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
@@ -65,7 +65,7 @@ comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-c
 
 ## VM 上有什麼
 
-VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外做映像檔，缺的東西由 workflow 自己裝：
+VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-ci 都沒有另外做映像檔，缺的東西由 workflow 自己裝：
 
 - 映像檔本來就有：python3、tar、curl。OpenStack 的還有 unzip，GCP 的沒有。
 - workflow 開頭用 `apt-get` 裝：git、jq、zip；e2e 另外裝 podman 和 uidmap，JDK 由 `actions/setup-java` 裝。
@@ -99,14 +99,35 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），沒有另外�
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
-實測（2026-12-31，Comet main，同時跑 12 組；那時還沒有 `tpc`、`checks` 和 sql_hive，共 16 組）：
+實測（Comet main，33 組全部通過，同時跑 12 組）：
 
-| 階段 | 時間 | CPU 平均 | 記憶體最高 | 磁碟最高 |
-|------|------|----------|------------|----------|
-| 準備（下載和編譯） | 33 分鐘 | 23% | 18 GB | 23 GB |
-| 測試 | 74 分鐘 | 59% | 95 GB | 55 GB |
+| 機器 | 總時間 | 準備 | 測試 | 測試時 CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 | 機器費用 |
+|------|--------|------|------|-----------------|--------|--------|------------|----------|----------|
+| [N2 64 核，用自己的映像檔](https://github.com/opensource4you/clip/actions/runs/53051798493)（2027-01-01） | 1 小時 20 分鐘 | 9 分鐘 | 70 分鐘 | 37% | 5% | 0% | 108 GB | 68 GB | 約 US$4.8 |
+| [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53038128685)（2027-01-01） | 1 小時 35 分鐘 | 25 分鐘 | 67 分鐘 | 35% | 5% | 0% | 107 GB | 68 GB | 約 US$5.7 |
+| [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
-一次 1 小時 50 分鐘，機器費用約 US$3.3（每小時約 US$1.8 估算，不是帳單）。記憶體接近上限，同一台機器不要再增加同時跑的組數。
+費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
+所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
+最久的一組是 iceberg-extensions（約 70 分鐘），其他組都比它早跑完，再加核心也不會快多少。
+用自己的映像檔時，準備的 9 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
+
+### 映像檔
+
+comet-ci 的 runner 可以用我們自己做的映像檔開機（family `comet-ci`），裡面已經有工具、套件，和編譯好的 Comet main、Spark、Iceberg，
+只要編譯那個分支有改的部分。用一般的 Ubuntu 映像檔也能跑，只是每次從頭準備。
+
+用 [`garm/comet-image.sh`](../garm/comet-image.sh) 做，在 Cloud Shell 跑：
+
+```bash
+git clone https://github.com/opensource4you/clip && cd clip
+bash garm/comet-image.sh start   # 開一台暫時的機器，它自己準備，做好會關機
+bash garm/comet-image.sh save    # 大約半小時後跑：存成映像檔，刪掉那台
+```
+
+GARM 指到 family，重做之後不用改設定。第一次要先讓 GARM 的角色 `garmRunnerManager` 能讀我們自己的映像檔（`compute.images.useReadOnly`），
+再到 `garm` 上換過去：`garm-cli scaleset update <scale set ID> --image projects/<專案>/global/images/family/comet-ci`。
+Comet 換 Spark 或 Iceberg 版本、或準備時間明顯變長時重做，舊的映像檔要自己刪。
 
 ## specula
 

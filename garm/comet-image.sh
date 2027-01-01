@@ -30,7 +30,7 @@ systemd-run --unit=comet-image --setenv=HOME=/root --property=StandardOutput=jou
         --subnet garm-asia-east1 --no-service-account --no-scopes \
         --max-run-duration 3h --instance-termination-action DELETE \
         --metadata "^|^startup-script=$boot"
-    echo "開好了，它會自己準備，做好會關機。大約一小時後跑 save，最晚 3 小時內。"
+    echo "開好了，它會自己準備，做好會關機。大約半小時後跑 save，最晚 3 小時內。"
 }
 
 save() {

@@ -1,6 +1,5 @@
-# 每 30 分鐘列出社群成員在各專案的 open PR，以及等他們看的 open PR，發佈到 GitHub Pages。
-# GitHub 的 schedule 常被跳過（實測一天只跑約 4 次），所以每次更新完，最後的 next job 會等 30 分鐘再觸發下一次；
-# schedule 留著當備援，中間斷掉時由它重新接上。不想要這樣接著跑，拿掉 next 就好。
+# 列出社群成員在各專案的 open PR，以及等他們看的 open PR，發佈到 GitHub Pages。
+# GitHub 的 schedule 常被跳過，實測一天只跑約 4 次，間隔 3 到 11 小時。推到 main 也會更新，急的時候到 Actions 按 Run workflow。
 # merged / reviews 是 30 天視窗，每 2 小時才重抓一次，其餘時候沿用線上的版本，省 GraphQL 額度
 # （額度每小時 5,000 點，每次 run 的用量印在 log 的 "rate limit:" 那行）。
 # 一次性設定：repo Settings -> Pages -> Source 選 "GitHub Actions"。
@@ -19,11 +18,6 @@ on:
   schedule:
     - cron: "17,47 * * * *"   # UTC；避開整點，整點的排程最常被 GitHub 延遲或丟掉
   workflow_dispatch:
-    inputs:
-      auto:
-        description: 由上一次的 next job 觸發，跟排程一樣可以沿用還夠新的 merged / reviews
-        type: boolean
-        default: false
   push:
     branches: [main]
     paths:
@@ -44,7 +38,6 @@ permissions:
   pages: write
   id-token: write
 
-# concurrency 放在 job 上，不放在整個 workflow：上一次的 next 叫起下一次時，才不會被下一次取消
 jobs:
   build:
     concurrency:
@@ -67,7 +60,7 @@ jobs:
         env:
           SITE: https://opensource4you.github.io/clip
           FULL_EVERY_MIN: 110     # 已 merge / 看過的 多久重抓一次
-          AUTO: ${{ github.event_name == 'schedule' || inputs.auto == true }}
+          AUTO: ${{ github.event_name == 'schedule' }}
         run: |
           mkdir -p site
           SINCE="$(date -u -d '30 days ago' +%F)"
@@ -151,21 +144,3 @@ jobs:
         run: |
           echo "::error::這幾頁這次沒有更新：$KEPT"
           exit 1
-
-  # 等 30 分鐘再觸發下一次，這次成功或失敗都接。同時只有一個在等，新的進來舊的就取消
-  next:
-    needs: [build, deploy]
-    if: ${{ !cancelled() && needs.build.result != 'cancelled' && github.ref == 'refs/heads/main' }}
-    concurrency:
-      group: community-prs-next
-      cancel-in-progress: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      actions: write
-    steps:
-      - run: sleep 1800
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: gh workflow run community-prs.yml --ref main -f auto=true

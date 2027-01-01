@@ -5,6 +5,7 @@
 預設只在終端機印出統計摘要（--dump 會另外替每個人寫一個 markdown 檔）。API 回應會連同 ETag 存在 ~/.cache/gh_activity/，重跑時沒變的回 304，不扣額度。
 另外每個 PR 抓到的原始資料也會存一份（~/.cache/gh_activity/pr/），搜尋結果裡的 updated_at 沒變的 PR
 整包重用、一個請求都不發，所以重跑只會重抓這段時間有動過的 PR。
+commit 清單按月存，結束超過 90 天的月份直接用快取，之後重跑只問最近幾個月。
 stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的時間，方便看時間花在哪。
 
 用法：
@@ -18,6 +19,11 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
                                                                            # + 本人開的 PR 的描述全文
   python gh_activity.py --config people.json --cache-pull --cache-push    # 跑之前先從 GitHub 拉快取、跑完再推回去（見下方「快取的遠端備份」）
   python gh_activity.py --cache-pull                                       # 只拉快取，不跑評比（--cache-push 同理）
+  python gh_activity.py --backfill                                         # 替快取裡舊的 PR 補作者、標題、大小（跑一次就好）
+  python gh_activity.py --config people.json --sources-only               # 只抓提案、mailing list 這些，不重跑評比
+
+--config 模式還會收 PR 以外的公開貢獻存進快取：提案、mailing list、出題、發版。
+抓不到就跳過，抓到哪裡記在 coverage.json。只給人看，不影響分數。細節見 community_sources.py。
 
 快取的遠端備份：整個快取目錄打包成一個 tar.zst，放在 opensource4you/clip 的 Release（tag 是 cache）底下當附件，
 不進 git 歷史。要換 repo 用 --cache-repo 或環境變數 GH_ACTIVITY_CACHE_REPO。
@@ -26,6 +32,9 @@ stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的
     Release 上只有舊格式（tar.gz）時會改抓舊的，所以換格式之前推上去的備份還能用。
   - --cache-push：全部 repo 抓完之後打包上傳，覆蓋舊的附件。Release 不存在會自動建立（repo 至少要有一個 commit）。
   - 兩個一起給就是「拉 → 跑 → 推」，換機器或多人輪流跑都接得上。
+  - 附件是公開的，所以只打包「確定公開」的檔案：每個檔案都要認得出來自哪個 repo，而且當下跟 GitHub 問過那個 repo 是 public。
+    非公開 repo 的留在本機不上傳，真的分不出來源的舊檔案也是；還沒送出的 review（PENDING，只有自己看得到）也會拿掉。
+    打包完會把整個壓縮檔重讀一遍再檢查一次，有一個不對就整個不上傳。非公開的 repo 照樣可以在本機評分。
 
 people.json 格式（每個人都查全部 repo）：
   {
@@ -34,7 +43,8 @@ people.json 格式（每個人都查全部 repo）：
     "users": ["jason810496", "chia7712", {"user": "mjsax", "jira": "mjsax"}],   # JIRA 帳號和 GitHub 不同時才要填 jira
     "repos": ["apache/airflow", "apache/kafka"],
     "jira": {"apache/kafka": "KAFKA"},  # 可省略：哪些 repo 的題目在 JIRA、project key 是什麼。沒填就從 commit 訊息自動判斷
-    "jira_url": "https://issues.apache.org/jira"   # 可省略，預設 ASF JIRA
+    "jira_url": "https://issues.apache.org/jira",  # 可省略，預設 ASF JIRA
+    "lists": ["users@kafka.apache.org"]            # 可省略：dev@ 以外還要看的 mailing list，只收公開的 user@、users@
   }
   舊格式（每個人各自列 repo）也接受：{"people": [{"user": "...", "repos": [...]}]}
 
@@ -66,10 +76,12 @@ nit（nit: 開頭、行尾空白、換行、typo、縮排，見 is_nit）深度�
 
 多 repo 的合併規則：總分各 repo 相加；品質分把該人所有 repo 的 PR 放在一起取前 N。
 """
-import argparse, hashlib, http.client, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
+import argparse, hashlib, http.client, io, json, math, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, unicodedata, urllib.parse, urllib.request, urllib.error
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
+
+import community_sources as sources
 
 API = "https://api.github.com"
 GRAPHQL = "https://api.github.com/graphql"
@@ -291,30 +303,224 @@ def _unpack_cache(path):
     return new, kept
 
 
+# ---- 哪些快取可以公開 -----------------------------------------------------------
+# 附件誰都能下載，所以用「確定公開才放行」：認不出來源、或不能確認來源是公開的，一律不打包。
+# 本機快取可以有非公開 repo 的資料（用自己的 token 評分時會抓到），它們只留在本機。
+class CacheNotPublic(Exception):
+    """不能確認要上傳的內容全部是公開的。整個上傳要停下來。"""
+
+
+_REPO_URL = re.compile(r"https://(?:api\.github\.com/repos|github\.com)/([\w.-]+/[\w.-]+?)(?:\.git)?(?=[/?#{]|$)")
+_ETAG_FILE = re.compile(r"[0-9a-f]{40}\.json")
+_JIRA_FILE = re.compile(r"[A-Z][A-Z0-9]{1,9}-\d+\.json")
+PR_LISTS = ("issue_comments", "reviews", "review_comments", "commits", "files", "events")   # PRCache 存的清單欄位
+
+
+UNTRACED = "舊檔案，分不出來自哪個 repo"
+
+
+def _url_repo(url):
+    m = _REPO_URL.match(url) if isinstance(url, str) else None
+    return m.group(1).lower() if m else None
+
+
+def _item_repos(item):
+    """一筆 API 資料（一則留言、一個 commit、一個檔案 …）屬於哪些 repo：看它自己的 url、html_url 這類欄位。
+    只看最外層，內文和巢狀物件（例如 PR 的來源 fork）不算。"""
+    return {r for k, v in item.items() if k.endswith("url") for r in [_url_repo(v)] if r}
+
+
+PR_META = {"number", "title", "url", "author", "author_association", "state", "draft", "created_at", "updated_at", "merged_at",
+           "closed_at", "additions", "deletions", "changed_files"}      # 每個 PR 都有的基本資料，見 pr_meta
+
+
+def _own_event(e):
+    """issue 事件會混進別的 repo 提到這個 PR 的紀錄，那個 repo 不一定公開。只有整筆都是同一個 repo 的才留。"""
+    return len(_item_repos(e)) == 1 and _url_repo(e.get("url")) is not None
+
+
+def _public_view(rel, doc, public=None):
+    """一個快取檔案裡可以公開的部分，回傳 (要打包的內容, 來源 repo 的集合)。不能打包就回傳 (None, 原因)。
+    回傳的 repo 還要全部確認過是公開的才能真的打包。public（確認過公開的 repo）只有一個檔案混有多個 repo 時會用到。"""
+    folder, name = os.path.split(rel)
+    if rel == "coverage.json" or rel.split("/", 1)[0] in sources.FOLDERS:
+        return sources.public_view(rel, doc, _url_repo, public)
+    if folder == "jira":
+        # JIRA 一律是匿名抓的，抓得到就是公開的；但只認 ASF 的 JIRA。查不到的單（null）沒有內容，不必上傳
+        ok = _JIRA_FILE.fullmatch(name) and isinstance(doc, dict) \
+            and doc.get("url") == f"{DEFAULT_JIRA_URL}/browse/{name[:-5]}"
+        return (doc, set()) if ok else (None, "查無此單的 JIRA，沒有內容" if doc is None else "不是 ASF 公開 JIRA 的單")
+    if folder not in ("", "pr") or not _ETAG_FILE.fullmatch(name) or not isinstance(doc, dict) or "data" not in doc:
+        return None, "不認得的檔案"
+    label, data = doc.get("repo"), doc["data"]
+    if folder == "pr":
+        meta = doc.get("pr") or {}
+        if not isinstance(data, dict) or set(data) - set(PR_LISTS) - {"detail"} or set(meta) - PR_META \
+                or set(doc) - {"updated_at", "repo", "number", "data", "pr"}:
+            return None, "不認得的檔案"
+        data = dict(data)
+        # 送出前的 review 只有本人看得到
+        if "reviews" in data:
+            data["reviews"] = [r for r in data["reviews"] if r.get("state") != "PENDING"]
+        if "events" in data:
+            data["events"] = [e for e in data["events"] if _own_event(e)]
+        items = [i for k in PR_LISTS for i in data.get(k) or []] + ([data["detail"]] if data.get("detail") else []) \
+            + ([meta] if meta else [])
+        key = f"{label}#{doc.get('number')}"
+    else:
+        items = data if isinstance(data, list) else [data]
+        if not all(isinstance(i, dict) for i in items):
+            return None, UNTRACED
+        # 送出前的 review、還沒發布的 release 草稿，只有本人或維護者看得到
+        hidden = lambda i: i.get("state") == "PENDING" or ("tag_name" in i and i.get("draft") is not False) \
+            or ("event" in i and not _own_event(i))
+        if any(map(hidden, items)):
+            data = items = [i for i in items if not hidden(i)]
+        key = doc.get("url")
+    found = [_item_repos(i) for i in items]
+    repos = set().union(*found)
+    if label:
+        # 新的檔案有記來源。檔名是來源的雜湊，對不上表示內容和標示不一致，不能信
+        if hashlib.sha1(str(key).encode()).hexdigest() + ".json" != name:
+            return None, "標示的來源和檔名對不上"
+        repos |= {label.lower()} | ({_url_repo(key)} - {None} if folder == "" else set())
+    elif not found or not all(found):
+        return None, UNTRACED     # 舊的檔案沒記來源，要每一筆資料都看得出 repo 才算數
+    return (doc if data == doc["data"] else dict(doc, data=data)), repos
+
+
+def _is_public_repo(repo):
+    """跟 GitHub 問這個 repo 現在是不是公開的。不存在或看不到算非公開；問不到（網路、額度）就丟例外，不猜。"""
+    r = _gh("api", f"repos/{repo}", "--jq", r'"\(.private) \(.visibility)"')
+    if not r.returncode:
+        return r.stdout.strip() == "false public"
+    if "HTTP 404" in r.stderr or "HTTP 451" in r.stderr:
+        return False
+    raise CacheNotPublic(f"問不到 {repo} 是不是公開的（{_gh_error(r)[0]}）")
+
+
+def _cache_files():
+    """CACHE_DIR 底下的 .json，相對路徑。跳過寫到一半的 .tmp。"""
+    return sorted(os.path.relpath(os.path.join(d, name), CACHE_DIR) for d, _, files in os.walk(CACHE_DIR)
+                  for name in files if name.endswith(".json"))
+
+
+def _trace_by_name(rels, top):
+    """舊的檔案沒記來源，空的清單（沒有人留言的 PR）更是什麼都看不出來。但檔名是網址的雜湊，所以把每個 repo、
+    每個 PR 會用到的網址都算一遍，對得上就確定是哪來的。top 是 {repo: 最大的 PR 編號}。
+    回傳 {相對路徑: 要補上的來源欄位}。"""
+    wanted, found = {os.path.basename(r): r for r in rels}, {}
+    tails = ("/pulls/{}/reviews?per_page=100", "/pulls/{}/comments?per_page=100", "/issues/{}/comments?per_page=100",
+             "/pulls/{}/commits?per_page=100", "/pulls/{}/files?per_page=100", "/issues/{}/events?per_page=100", "/pulls/{}")
+    for repo, last in top.items() if wanted else ():
+        for n in range(1, last + 1000):
+            for source, label in [(f"{repo}#{n}", None)] + [(u, u) for u in (f"{API}/repos/{repo}{t.format(n)}" for t in tails)]:
+                rel = wanted.get(hashlib.sha1(source.encode()).hexdigest() + ".json")
+                if rel and rel.startswith("pr" + os.sep) == (label is None):
+                    found[rel] = {"repo": repo, "url": label} if label else {"repo": repo, "number": n}
+    return found
+
+
+def _select_public():
+    """挑出可以上傳的快取檔案。回傳 (相對路徑清單, 公開的 repo, 非公開的 repo, 舊檔案要補上的來源)。"""
+    source, ask, left_out, untraced, top = {}, set(), Counter(), [], {}
+    for rel in _cache_files():
+        try:
+            with open(os.path.join(CACHE_DIR, rel), "rb") as f:
+                raw = json.loads(f.read())
+            doc, got = _public_view(rel.replace(os.sep, "/"), raw)
+            at = (raw["repo"], raw["number"]) if raw and raw.get("repo") and "number" in raw \
+                else _old_pr_ref(raw["data"], os.path.basename(rel)) if rel.startswith("pr" + os.sep) else None
+            if at:
+                top[at[0]] = max(top.get(at[0], 0), at[1])
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            doc, got = None, "讀不懂"
+        if got == UNTRACED:
+            untraced.append(rel)
+            continue
+        if doc is None:
+            left_out[got] += 1
+            continue
+        ask |= got
+        if "sources" in doc or ("repo" in doc and "data" not in doc):
+            got = {doc["repo"].lower()} if "repo" in doc else set()   # 牽涉到的其他 repo，打包時一筆一筆拿掉
+        source[rel] = frozenset(got)
+    labels = _trace_by_name(untraced, top)
+    for rel in untraced:
+        if rel in labels:
+            source[rel] = frozenset({labels[rel]["repo"].lower()})
+            ask |= source[rel]
+        else:
+            left_out[UNTRACED] += 1
+    public, hidden = set(), set()
+    for repo in sorted(ask):
+        (public if _is_public_repo(repo) else hidden).add(repo)
+    todo = [rel for rel, repos in source.items() if repos <= public]
+    if len(todo) < len(source):
+        left_out["來源 repo 不是公開的"] = len(source) - len(todo)
+    for why, n in left_out.most_common():
+        print(f"  不上傳 {n} 個檔案：{why}", file=sys.stderr)
+    return todo, public, hidden, labels
+
+
+def _verify_pack(path, public, hidden):
+    """上傳前的最後一道：把打包好的檔案從頭讀一遍，每個都要是公開的。有一個不對就丟 CacheNotPublic。"""
+    # 除了和打包時同一套判斷，再直接在原始內容裡找非公開 repo 的網址欄位（不分深度）。
+    # 內文裡的引號在 JSON 裡會變成 \"，所以不會把公開留言裡提到的連結當成資料欄位
+    bad = re.compile((r'"\w*url": ?"https://(?:api\.github\.com/repos|github\.com)/(?:'
+                      + "|".join(map(re.escape, sorted(hidden))) + r')["/?#{.]').encode(), re.I) if hidden else None
+    proc = subprocess.Popen(["zstd", "-d", "-q", "-c", f"--long={CACHE_ZSTD_LONG}", path], stdout=subprocess.PIPE)
+    n = 0
+    try:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+            for m in tar:
+                raw = tar.extractfile(m).read()
+                doc = json.loads(raw)
+                view, repos = _public_view(m.name, doc)
+                if view is None or view != doc or not repos <= public or (bad and bad.search(raw)):
+                    raise CacheNotPublic(f"打包好的檔案裡有不能確認是公開的內容（{m.name}）")
+                n += 1
+    except (OSError, ValueError, tarfile.TarError) as e:
+        raise CacheNotPublic(f"打包好的檔案讀不回來（{e}）")
+    finally:
+        proc.stdout.close()
+        proc.wait()
+    return n
+
+
 def _pack_cache(path):
-    """把 CACHE_DIR 底下的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
+    """把 CACHE_DIR 底下確定公開的 .json 打包成 path（tar.zst），回傳打包了幾個檔案。"""
     _need_zstd()
-    todo = sorted(os.path.join(d, name) for d, _, files in os.walk(CACHE_DIR)
-                  for name in files if name.endswith(".json"))   # 跳過寫到一半的 .tmp
-    total, done, n, tty = sum(os.path.getsize(f) for f in todo if os.path.exists(f)), 0, 0, sys.stderr.isatty()
-    print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB）...", file=sys.stderr)
+    print("  檢查哪些檔案是公開的 ...", file=sys.stderr)
+    todo, public, hidden, labels = _select_public()
+    total = sum(os.path.getsize(os.path.join(CACHE_DIR, f)) for f in todo if os.path.exists(os.path.join(CACHE_DIR, f)))
+    done, n, tty = 0, 0, sys.stderr.isatty()
+    print(f"  打包 {len(todo)} 個檔案（{total / 1e6:.0f} MB），來自 {len(public)} 個公開 repo ...", file=sys.stderr)
     # tar 直接串給 zstd，不落地成未壓縮的 tar（那會多佔好幾 GB 的暫存空間）
     proc = subprocess.Popen(["zstd", "-q", "-f", "-T0", f"-{CACHE_ZSTD_LEVEL}", f"--long={CACHE_ZSTD_LONG}", "-o", path],
                             stdin=subprocess.PIPE)
     try:
         with tarfile.open(fileobj=proc.stdin, mode="w|") as tar:
-            for full in todo:
+            for rel in todo:
+                full = os.path.join(CACHE_DIR, rel)
                 try:
-                    done += os.path.getsize(full)
-                    tar.add(full, arcname=os.path.relpath(full, CACHE_DIR)); n += 1
-                except BrokenPipeError:
-                    raise                      # zstd 自己死了，再餵也沒用
-                except OSError:
-                    pass                       # 檔案剛好被刪掉之類的，跳過
+                    with open(full, "rb") as f:
+                        raw, info = f.read(), tar.gettarinfo(fileobj=f, arcname=rel)
+                    doc = json.loads(raw)
+                    view, _ = _public_view(rel.replace(os.sep, "/"), {**doc, **labels[rel]} if rel in labels else doc, public)
+                except (OSError, ValueError):
+                    continue                   # 檔案剛好被刪掉、改到一半之類的，跳過
+                done += len(raw)
+                if view is None:
+                    continue
+                if view != doc:
+                    raw = json.dumps(view).encode()
+                info.size, info.uid, info.gid, info.uname, info.gname = len(raw), 0, 0, "", ""
+                tar.addfile(info, io.BytesIO(raw)); n += 1
                 if tty and (n % 200 == 0 or n == len(todo)):
                     print(f"\r  打包中 {n}/{len(todo)}（{100 * done // max(total, 1)}%）", end="", file=sys.stderr, flush=True)
     except BrokenPipeError:
-        pass                                   # 原因看下面 zstd 的 exit code
+        pass                                   # zstd 自己死了，原因看下面的 exit code
     finally:
         try:
             proc.stdin.close()
@@ -325,6 +531,9 @@ def _pack_cache(path):
             print(file=sys.stderr)
     if rc:
         raise OSError(f"zstd 壓縮失敗（exit {rc}）")
+    print("  上傳前重讀一遍，確認全部是公開的 ...", file=sys.stderr)
+    if _verify_pack(path, public, hidden) != n:
+        raise CacheNotPublic("打包好的檔案數量不對")
     return n
 
 
@@ -354,13 +563,16 @@ def cache_pull(repo):
 
 
 def cache_push(repo):
-    """把 CACHE_DIR 打包上傳到 repo 的 Release，覆蓋舊的附件。失敗只警告，不影響評比結果的輸出。"""
+    """把 CACHE_DIR 裡確定公開的部分打包上傳到 repo 的 Release，覆蓋舊的附件。失敗只警告，不影響評比結果的輸出。"""
     t0 = time.time()
     print(f"上傳快取：{repo} 的 release {CACHE_TAG} ...", file=sys.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, CACHE_ASSET)
         try:
             n = _pack_cache(path)
+        except CacheNotPublic as e:
+            print(f"  沒有上傳：{e}。Release 上的附件沒有動", file=sys.stderr)
+            return False
         except OSError as e:
             print(f"  打包失敗：{e}", file=sys.stderr)
             return False
@@ -406,15 +618,36 @@ def _snapshot():
 def _elapsed(t0, s0):
     """從 t0 / s0 到現在：秒數、請求數、304 命中、等待額度、PR 快取命中。"""
     s1 = _snapshot()
-    d = {k: s1.get(k, 0) - s0.get(k, 0) for k in ("requests", "not_modified", "wait", "pr_cached", "pr_fetched")}
+    d = {k: s1.get(k, 0) - s0.get(k, 0) for k in ("requests", "not_modified", "settled", "wait", "pr_cached", "pr_fetched")}
     parts = [f"{d['requests']} 次請求"]
     if d["not_modified"]:
         parts.append(f"304 命中 {d['not_modified']}")
+    if d["settled"]:
+        parts.append(f"舊月份直接用快取 {d['settled']} 頁")
     if d["wait"]:
         parts.append(f"等待額度 {d['wait']:.0f}s")
     if d["pr_cached"] or d["pr_fetched"]:
         parts.append(f"PR 沒變直接用快取 {d['pr_cached']}、重抓 {d['pr_fetched']}")
     return f"{time.time() - t0:.1f}s（{'、'.join(parts)}）"
+
+
+PROGRESS_EVERY = 10     # 一個階段跑很久時，每隔幾秒印一次進度
+
+
+def _parallel(fn, items, workers, label=None):
+    """同時跑 fn(item)，照順序回傳結果。有一個失敗或按了 Ctrl-C，還沒開始的就全部取消，不會卡著等它們跑完。"""
+    items = list(items)
+    pool, last = ThreadPoolExecutor(max_workers=workers), time.time()
+    try:
+        futures = [pool.submit(fn, i) for i in items]
+        for n, f in enumerate(as_completed(futures), 1):
+            f.result()
+            if label and time.time() - last >= PROGRESS_EVERY and n < len(items):
+                last = time.time()
+                print(f"  {label} {n}/{len(items)}", file=sys.stderr)
+        return [f.result() for f in futures]
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _wait(seconds):
@@ -463,10 +696,22 @@ class SlowRequest(RuntimeError):
     """GitHub 回 422 "The request is taking too long to process"，重試後仍然逾時。"""
 
 
-def get(url, params=None, accept="application/vnd.github+json"):
-    """呼叫 API，處理 rate limit 與 ETag 快取，回傳 (json, next_url)。"""
+def _save_etag(url, repo, etag, nxt, data):
+    """url 和 repo 是給 --cache-push 認來源用的：檔名只是雜湊，不記的話之後認不出這份資料是不是公開的。"""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    tmp = _cache_path(url) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"etag": etag, "next": nxt, "url": url, "repo": repo, "at": int(time.time()), "data": data}, f)
+    os.replace(tmp, _cache_path(url))
+
+
+def get(url, params=None, accept="application/vnd.github+json", repo=None, settled=None):
+    """呼叫 API，處理 rate limit 與 ETag 快取，回傳 (json, next_url)。
+    repo：這份資料屬於哪個 repo。網址裡看得出來就不用給；翻頁和轉址的網址只有 repo 的數字 id，要由呼叫端帶下來。
+    settled：這份資料過了哪個時間（epoch 秒）就不會再變。快取是在那之後抓的就直接用，連 304 都不問。"""
     if params:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+    repo = repo or _url_repo(url)
     headers = {"Accept": accept, "User-Agent": "gh-activity"}
     if TOKEN:
         headers["Authorization"] = f"Bearer {TOKEN}"
@@ -475,6 +720,9 @@ def get(url, params=None, accept="application/vnd.github+json"):
         try:
             cached = json.load(open(_cache_path(url)))
             headers["If-None-Match"] = cached["etag"]
+            if settled and cached.get("at", 0) > settled:
+                _count(settled=1)
+                return cached["data"], cached.get("next")
         except (ValueError, KeyError):
             cached = None
     while True:
@@ -488,13 +736,12 @@ def get(url, params=None, accept="application/vnd.github+json"):
             data = json.loads(body.decode())
             etag = h.get("ETag")
             if _cache_enabled and etag:
-                os.makedirs(CACHE_DIR, exist_ok=True)
-                tmp = _cache_path(url) + ".tmp"
-                json.dump({"etag": etag, "next": nxt, "data": data}, open(tmp, "w"))
-                os.replace(tmp, _cache_path(url))
+                _save_etag(url, repo, etag, nxt, data)
             return data, nxt
         if status == 304 and cached:
             _count(not_modified=1)
+            if "url" not in cached or settled:
+                _save_etag(url, repo, cached["etag"], cached.get("next"), cached["data"])   # 舊格式補上來源，或記下確認過的時間
             return cached["data"], cached.get("next")
         if status in (301, 302, 307, 308) and h.get("Location"):
             url = h["Location"]
@@ -547,8 +794,11 @@ def _retry_wait(status, h, body, url):
     return None
 
 
-def graphql(query, variables):
-    """POST 一個 GraphQL 查詢，處理額度（header 的 403 和 body 裡的 RATE_LIMITED 都有可能），回傳 data。"""
+def graphql(query, variables, partial=False, give_up=None):
+    """POST 一個 GraphQL 查詢，處理額度（header 的 403 和 body 裡的 RATE_LIMITED 都有可能），回傳 data。
+    partial：查一批東西時，其中幾個不存在或看不到就當作沒有，不算整個失敗。
+    give_up：GitHub 回 5xx 幾次之後放棄、丟 RuntimeError；沒給就一直重試。"""
+    failed = 0
     payload = json.dumps({"query": query, "variables": variables}).encode()
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "gh-activity",
                "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
@@ -563,9 +813,15 @@ def graphql(query, variables):
                 print(f"  GraphQL 額度用完，等待 {wait}s ...", file=sys.stderr)
                 _wait(wait)
                 continue
+            if partial and resp.get("data") and all(e.get("type") in ("NOT_FOUND", "FORBIDDEN") for e in errors):
+                return resp["data"]
             if errors:
                 raise RuntimeError("GraphQL 錯誤：" + "；".join(e.get("message", "?") for e in errors))
             return resp["data"]
+        if status >= 500 and give_up:
+            failed += 1
+            if failed >= give_up:
+                raise RuntimeError(f"GraphQL HTTP {status}")
         w = _retry_wait(status, h, body, GRAPHQL)
         if w is not None:
             _wait(w)
@@ -575,9 +831,11 @@ def graphql(query, variables):
 
 # 搜尋結果只取後面會用到的欄位。不抓 labels：它會讓每頁成本從 1 點變 11 點，而且目前沒有用到。
 # body（PR 描述）給 --dump 用，不會增加點數（點數只看節點數）
+PR_FIELDS = "number title url state isDraft createdAt updatedAt mergedAt closedAt authorAssociation author { login }"
+# 改動大小要另外批次查（fill_pr_meta）：GitHub 算這幾欄比較慢，放進一次 500 筆的搜尋容易逾時
+PR_SIZE_FIELDS = "additions deletions changedFiles"
 SEARCH_FIELDS = """issueCount pageInfo { hasNextPage endCursor }
-    nodes { ... on PullRequest { number title body url state createdAt updatedAt mergedAt authorAssociation
-                                 author { login } comments { totalCount } } }"""
+    nodes { ... on PullRequest { %s body comments { totalCount } } }""" % PR_FIELDS
 
 
 # 出題用的搜尋：區間內所有 merged PR，帶 GitHub 自己認得的「這個 PR 關掉哪些 issue」（Closes #N 或手動 link）。
@@ -585,7 +843,8 @@ SEARCH_FIELDS = """issueCount pageInfo { hasNextPage endCursor }
 SEARCH_FIELDS_MERGED = """issueCount pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { number title url mergedAt closedAt authorAssociation author { login }
                                  closingIssuesReferences(first: 10) {
-                                     nodes { number title url createdAt body author { login } } } } }"""
+                                     nodes { number title url createdAt body author { login }
+                                             repository { nameWithOwner isPrivate } } } } }"""
 
 
 def _search_batch(batch, fields=SEARCH_FIELDS):
@@ -600,60 +859,91 @@ def _search_batch(batch, fields=SEARCH_FIELDS):
     return [(q, data[f"s{i}"]) for i, (q, _) in enumerate(batch)]
 
 
-def search_many(queries, fields=SEARCH_FIELDS):
+def search_many(queries, fields=SEARCH_FIELDS, stop=None):
     """一次送多個搜尋字串：每 SEARCHES_PER_REQUEST 個塞成一個 GraphQL 請求（alias），
-    最多 SEARCH_WORKERS 個請求同時送，各自翻頁到完。
-    回傳 {搜尋字串: (items, issueCount)}。issueCount 是真正的總數，超過 1000 表示結果被截斷。"""
-    results = {q: ([], 0) for q in queries}
-    pending = {q: None for q in queries}   # 搜尋字串 → 下一頁的 cursor
-    while pending:
-        todo = list(pending.items())
-        batches = [todo[i:i + SEARCHES_PER_REQUEST] for i in range(0, len(todo), SEARCHES_PER_REQUEST)]
-        with ThreadPoolExecutor(max_workers=SEARCH_WORKERS) as pool:
-            pages = [p for out in pool.map(lambda b: _search_batch(b, fields), batches) for p in out]
-        for q, r in pages:
-            items, _ = results[q]
-            items.extend(n for n in r["nodes"] if n)   # is:pr 之外的 node 會是空物件
-            results[q] = (items, r["issueCount"])
-            if r["pageInfo"]["hasNextPage"]:
-                pending[q] = r["pageInfo"]["endCursor"]
-            else:
-                del pending[q]
+    最多 SEARCH_WORKERS 組同時跑，每組各自翻頁到完，不用等別組。
+    回傳 {搜尋字串: (items, issueCount)}。issueCount 是真正的總數，超過 1000 表示結果被截斷。
+    stop(搜尋字串, issueCount) 為真就只抓第一頁：呼叫端看到筆數就會切小重搜，後面九頁抓了也是丟掉。"""
+    def run(batch):
+        out, pending = {q: ([], 0) for q in batch}, {q: None for q in batch}   # 搜尋字串 → 下一頁的 cursor
+        while pending:
+            for q, r in _search_batch(list(pending.items()), fields):
+                out[q][0].extend(n for n in r["nodes"] if n)   # is:pr 之外的 node 會是空物件
+                out[q] = (out[q][0], r["issueCount"])
+                if r["pageInfo"]["hasNextPage"] and not (stop and stop(q, r["issueCount"])):
+                    pending[q] = r["pageInfo"]["endCursor"]
+                else:
+                    del pending[q]
+        return out
+    batches = [queries[i:i + SEARCHES_PER_REQUEST] for i in range(0, len(queries), SEARCHES_PER_REQUEST)]
+    results = {}
+    for out in _parallel(run, batches, SEARCH_WORKERS, "搜尋"):
+        results.update(out)
     return results
 
 
-def get_all(url, params=None, key=None, accept="application/vnd.github+json"):
+SEARCH_MAX = 1000       # GitHub 一個搜尋最多給幾筆，超過的拿不到
+SEARCH_SPLIT = 500      # 超過上限時切成每段大約這麼多筆，各段可以同時抓
+
+
+def split_days(since, until, total):
+    """把 since ~ until（含）切成幾段，讓 total 筆分到每段大約 SEARCH_SPLIT 筆。只有一天的切不動，呼叫前要先檢查。"""
+    d0, d1 = (datetime.strptime(d, "%Y-%m-%d") for d in (since, until))
+    days = (d1 - d0).days + 1
+    n = min(days, max(2, math.ceil(total / SEARCH_SPLIT)))
+    cuts = [d0 + timedelta(days=days * i // n) for i in range(n + 1)]
+    return [(a.strftime("%Y-%m-%d"), (b - timedelta(days=1)).strftime("%Y-%m-%d")) for a, b in zip(cuts, cuts[1:])]
+
+
+def get_all(url, params=None, key=None, accept="application/vnd.github+json", settled=None):
     params = dict(params or {}, per_page=100)
-    data, nxt = get(url, params, accept)
+    data, nxt = get(url, params, accept, settled=settled)
     out = list(data[key] if key else data)
     while nxt:
-        data, nxt = get(nxt, accept=accept)
+        data, nxt = get(nxt, accept=accept, repo=_url_repo(url), settled=settled)
         out.extend(data[key] if key else data)
     return out
 
 
+COMMITS_SETTLE_DAYS = 90    # 一個月結束這麼多天之後，那個月的 commit 清單就當成不會再變。
+                            # 留這麼久是因為用 merge commit 的 repo（kubernetes），PR 裡幾週前的 commit 會到 merge 那天才出現
+
+
 def list_commits(repo, since, until):
     """列出 repo 在 since ~ until（YYYY-MM-DD）之間 default branch 上的 commit，新的在前。
+    以整個月為單位分開抓：各月可以同時抓，而且網址不會因為今天是哪天、又多了幾個 commit 就變，下次能用快取。
     commit 多的 repo 翻到後面幾頁時，GitHub 可能回 422 處理逾時（翻頁越深越慢）。遇到就把時間區間對半拆開重抓，
     每段都從第 1 頁翻起，深度變淺就過得了。拆到一小時以內還逾時才放棄那一段（只警告，不中斷）。"""
     f = "%Y-%m-%dT%H:%M:%SZ"
-    todo, found = [(f"{since}T00:00:00Z", f"{until}T23:59:59Z")], {}
-    while todo:
-        s, u = todo.pop()
-        try:
-            rows = get_all(f"{API}/repos/{repo}/commits", {"since": s, "until": u})
-        except SlowRequest:
-            d0, d1 = datetime.strptime(s, f), datetime.strptime(u, f)
-            if d1 - d0 <= timedelta(hours=1):
-                print(f"  警告：{repo} 在 {s} ~ {u} 的 commit 一直逾時，略過這一段", file=sys.stderr)
-                continue
-            mid = d0 + timedelta(seconds=int((d1 - d0).total_seconds()) // 2)
-            print(f"  commits 逾時，把 {s} ~ {u} 對半拆開重抓", file=sys.stderr)
-            todo += [(s, mid.strftime(f)), ((mid + timedelta(seconds=1)).strftime(f), u)]
-            continue
-        for c in rows:
-            found.setdefault(c["sha"], c)
+    months, m = [], datetime.strptime(since[:7], "%Y-%m")
+    while m.strftime("%Y-%m-%d") <= until:
+        nxt = (m + timedelta(days=32)).replace(day=1)
+        months.append((m, nxt - timedelta(seconds=1)))
+        m = nxt
+
+    def run(month):
+        settled = month[1].replace(tzinfo=timezone.utc).timestamp() + COMMITS_SETTLE_DAYS * 86400
+        todo, rows = [month], []
+        while todo:
+            d0, d1 = todo.pop()
+            s, u = d0.strftime(f), d1.strftime(f)
+            try:
+                rows += get_all(f"{API}/repos/{repo}/commits", {"since": s, "until": u}, settled=settled)
+            except SlowRequest:
+                if d1 - d0 <= timedelta(hours=1):
+                    print(f"  警告：{repo} 在 {s} ~ {u} 的 commit 一直逾時，略過這一段", file=sys.stderr)
+                    continue
+                mid = d0 + timedelta(seconds=int((d1 - d0).total_seconds()) // 2)
+                print(f"  commits 逾時，把 {s} ~ {u} 對半拆開重抓", file=sys.stderr)
+                todo += [(d0, mid), (mid + timedelta(seconds=1), d1)]
+        return rows
+
     date = lambda c: ((c.get("commit") or {}).get("committer") or {}).get("date") or ""
+    found = {}
+    for rows in _parallel(run, months, WORKERS, "commits：月份"):
+        for c in rows:
+            if in_range(date(c), since, until):
+                found.setdefault(c["sha"], c)
     return sorted(found.values(), key=date, reverse=True)
 
 
@@ -923,11 +1213,18 @@ def user_batches(users, base_query, rel):
     return batches
 
 
+def pr_meta(i):
+    """GraphQL 的 PR（PR_FIELDS）轉成快取裡用的欄位。每個 PR 都會存這一份，只幫忙 review 的 PR 也看得出作者、標題和大小。"""
+    return {"number": i["number"], "title": i["title"], "url": i["url"], "author": (i.get("author") or {}).get("login") or "ghost",
+            "author_association": i.get("authorAssociation"), "state": i["state"].lower(), "draft": i.get("isDraft"),
+            "created_at": i["createdAt"], "updated_at": i["updatedAt"], "merged_at": i.get("mergedAt"), "closed_at": i.get("closedAt"),
+            "additions": i.get("additions"), "deletions": i.get("deletions"), "changed_files": i.get("changedFiles")}
+
+
 def search_prs(repo, since, users):
     """搜出這群人在 repo 裡開過、留言過、review 過的 PR（去重）。回傳 (pr 清單, 搜尋次數)。
-    三種關係各分批，所有批次一起丟給 search_many；撞到 1000 筆上限的批次對半拆開重搜。
-    拆到只剩一個帳號還超過 1000 筆（區間拉到幾年時，量大的 reviewer 會這樣），改把 updated 的日期區間對半拆，
-    一直拆到每段都在 1000 筆以內。最後一段維持 updated:>=日期 不設上界，執行期間才更新的 PR 也撈得到。"""
+    三種關係各分批，所有批次一起丟給 search_many；撞到 1000 筆上限的批次，照筆數把 updated 的日期區間
+    切成幾段重搜，一直切到每段都在 1000 筆以內；切到一天還超過就拆帳號。最後一段維持 updated:>=日期 不設上界，執行期間才更新的 PR 也撈得到。"""
     head = f"is:pr repo:{repo}"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
@@ -944,27 +1241,24 @@ def search_prs(repo, since, users):
         qs = {query(*t): t for t in todo}
         n_queries += len(qs)
         todo = []
-        for q, (items, total) in search_many(list(qs)).items():
+        can_split = lambda q: qs[q][2] < (qs[q][3] or today)
+        redo = lambda q, n: n > SEARCH_MAX and (can_split(q) or len(qs[q][1]) > 1)
+        for q, (items, total) in search_many(list(qs), stop=redo).items():
             rel, batch, s, u = qs[q]
-            if total > 1000 and len(batch) > 1:
+            if total > SEARCH_MAX and can_split(q):
+                parts = split_days(s, u or today, total)
+                parts[-1] = (parts[-1][0], u)
+                todo += [(rel, batch, *p) for p in parts]
+                continue
+            if total > SEARCH_MAX and len(batch) > 1:     # 同一天就超過（例如整個 repo 的 PR 一起被貼標籤），改拆帳號
                 mid = len(batch) // 2
                 todo += [(rel, batch[:mid], s, u), (rel, batch[mid:], s, u)]
                 continue
-            if total > 1000 and s < (u or today):
-                d0, d1 = datetime.strptime(s, "%Y-%m-%d"), datetime.strptime(u or today, "%Y-%m-%d")
-                mid = d0 + (d1 - d0) / 2
-                todo += [(rel, batch, s, mid.strftime("%Y-%m-%d")),
-                         (rel, batch, (mid + timedelta(days=1)).strftime("%Y-%m-%d"), u)]
-                continue
-            if total > 1000:
+            if total > SEARCH_MAX:
                 print(f"  警告：{rel}:{batch[0]} 在 {s} 單日的搜尋結果超過 1000 筆上限，結果被截斷", file=sys.stderr)
             for i in items:
                 found.setdefault(i["number"], i)
-    prs = [{"number": i["number"], "title": i["title"], "author": (i.get("author") or {}).get("login") or "ghost",
-            "state": i["state"].lower(), "created_at": i["createdAt"], "updated_at": i["updatedAt"],
-            "url": i["url"], "merged_at": i.get("mergedAt"), "body": i.get("body") or "",
-            "n_issue_comments": i["comments"]["totalCount"], "author_association": i.get("authorAssociation")}
-           for i in found.values()]
+    prs = [dict(pr_meta(i), body=i.get("body") or "", n_issue_comments=i["comments"]["totalCount"]) for i in found.values()]
     return prs, n_queries
 
 
@@ -974,27 +1268,26 @@ def verify_or_semantics(repo, since, users):
         return
     base = f"is:pr repo:{repo} updated:>={since}"
     single, both = f"{base} author:{users[0]}", f"{base} author:{users[0]} author:{users[1]}"
-    res = search_many([single, both])
+    res = search_many([single, both], stop=lambda q, n: True)      # 只比筆數，一頁就夠
     if res[both][1] < res[single][1]:
         sys.exit("GitHub 搜尋對重複的 author: 不是「或」的語意，無法批次搜尋。請回報這個問題。")
 
 
 def search_date_range(make_query, since, until, fields):
-    """make_query(since, until) 回傳一個帶日期區間的搜尋字串。撞到 1000 筆上限的區間對半拆開重搜，
+    """make_query(since, until) 回傳一個帶日期區間的搜尋字串。撞到 1000 筆上限的區間照筆數切成幾段重搜，
     合併所有結果（依 number 去重）。給「區間內所有 merged PR」這種人數無關、只能用日期切的搜尋用。"""
     found, todo, n_queries = {}, [(since, until)], 0
     while todo:
         qs = {make_query(s, u): (s, u) for s, u in todo}
         n_queries += len(qs)
         todo = []
-        for q, (items, total) in search_many(list(qs), fields).items():
+        can_split = lambda q: qs[q][0] < qs[q][1]
+        for q, (items, total) in search_many(list(qs), fields, lambda q, n: n > SEARCH_MAX and can_split(q)).items():
             s, u = qs[q]
-            if total > 1000 and s < u:
-                d0, d1 = datetime.strptime(s, "%Y-%m-%d"), datetime.strptime(u, "%Y-%m-%d")
-                mid = d0 + (d1 - d0) / 2
-                todo += [(s, mid.strftime("%Y-%m-%d")), ((mid + timedelta(days=1)).strftime("%Y-%m-%d"), u)]
+            if total > SEARCH_MAX and can_split(q):
+                todo += split_days(s, u, total)
                 continue
-            if total > 1000:
+            if total > SEARCH_MAX:
                 print(f"  警告：{q} 單日超過 1000 筆，結果被截斷", file=sys.stderr)
             for i in items:
                 found.setdefault(i["number"], i)
@@ -1095,11 +1388,12 @@ def issue_score(row):
     row["score_reasons"] = reasons
 
 
-def collect_handed_off(repo, since, until, users, jira_names, jira_project, jira_url, closed_by_commit):
+def collect_handed_off(repo, since, until, users, jira_names, jira_project, jira_url, closed_by_commit, store=None):
     """找出區間內「本人開的題目被別人的 PR 關掉且 merge」。回傳 {user: [issue row]}。
     對象是區間內所有 merged PR（不限受評者有沒有參與），加上關掉但有 commit 進 default branch 的 PR。
     GitHub issue 走 PR 的 closingIssuesReferences；JIRA 走 PR 標題的 key 反查 reporter。
-    jira_names 是 {JIRA 帳號（小寫）: GitHub login}。"""
+    jira_names 是 {JIRA 帳號（小寫）: GitHub login}。
+    store 有給的話，順便把「哪個題目是誰開的、被哪個 PR 做完」存進快取（所有人的，包含自己開自己做的，不影響計分）。"""
     qs = [lambda s, u: f"is:pr repo:{repo} is:merged merged:{s}..{u}"]
     if closed_by_commit:
         qs.append(lambda s, u: f"is:pr repo:{repo} is:unmerged is:closed closed:{s}..{u}")
@@ -1129,24 +1423,33 @@ def collect_handed_off(repo, since, until, users, jira_names, jira_project, jira
     seen = {}                 # issue id → 第一個關掉它的 PR（同一個 issue 被多個 PR 關只算第一個）
     unmatched = Counter()     # 對不上 GitHub login 的 JIRA reporter（有題目被別人接走的才列）
     user_lower = {u.lower(): u for u in users}
+    to_store = []
     for p in sorted(prs, key=lambda x: x["_merged_at"]):
         author = (p.get("author") or {}).get("login")
         if is_bot(author) or is_backport(p["title"]):
             continue
-        linked = []
+        linked, seen_here = [], []
         for iss in ((p.get("closingIssuesReferences") or {}).get("nodes") or []):
             if not iss:
                 continue
             opener = (iss.get("author") or {}).get("login")
             linked.append((f"#{iss['number']}", user_lower.get((opener or "").lower()), opener, iss["title"],
                            iss["url"], (iss.get("body") or "").strip(), "github"))
+            # PR 可以連到別的 repo 的 issue；用自己的 token 查得到的不一定公開，確定公開的才存
+            if (iss.get("repository") or {}).get("isPrivate") is False:
+                seen_here.append(iss.get("createdAt"))
+            else:
+                seen_here.append(False)
         if jira_project:
             for m in ISSUE_KEY.finditer(p["title"]):
                 j = jira.get(f"{m.group(1)}-{m.group(2)}") if m.group(1) == jira_project else None
                 if j:
                     linked.append((j["key"], jira_names.get(j["reporter"].lower()), j["reporter"], j["title"],
                                    j["url"], j["description"], "jira"))
-        for iid, opener, raw, title, url, body, source in linked:
+                    seen_here.append(j.get("created"))
+        for (iid, opener, raw, title, url, body, source), created in zip(linked, seen_here):
+            if iid not in seen and created is not False and raw:
+                to_store.append(handed_off_row(source, iid, raw, opener, title, url, (created or "")[:10], body, p))
             if iid in seen:
                 continue
             seen[iid] = p["number"]
@@ -1163,6 +1466,8 @@ def collect_handed_off(repo, since, until, users, jira_names, jira_project, jira
                    "merged_at": p["_merged_at"]}
             issue_score(row)
             by_user[opener].append(row)
+    if store:
+        sources.save_handed_off(store, repo, since, until, to_store)
     print(f"  出題：{n_queries} 次搜尋，{len(prs)} 個 merged PR，"
           f"{'JIRA ' + jira_project + '（' + str(len(set(jira_keys))) + ' 張單）' if jira_project else 'GitHub issues'}，"
           f"被接走的題目 {sum(len(v) for v in by_user.values())} 個", file=sys.stderr)
@@ -1183,14 +1488,19 @@ class PRCache:
     沒變就整包重用、一個請求都不發。每個欄位是需要時才抓（lazy），所以受評者名單變了也只會補抓缺的部分。"""
 
     def __init__(self, repo, pr):
+        self.repo, self.number = repo, pr["number"]
         self.path = os.path.join(CACHE_DIR, "pr", hashlib.sha1(f"{repo}#{pr['number']}".encode()).hexdigest() + ".json")
         self.updated_at = pr.get("updated_at")
         self.data, self.dirty = {}, False
+        self.meta, self.stale = {k: pr.get(k) for k in PR_META}, True     # stale：檔案裡沒有這份基本資料，或已經變了
         if _cache_enabled and self.updated_at and os.path.exists(self.path):
             try:
                 c = json.load(open(self.path))
                 if c.get("updated_at") == self.updated_at:
                     self.data = c["data"]
+                    old = c.get("pr") or {}
+                    self.meta.update({k: old.get(k) for k in PR_SIZE})     # 搜尋結果沒有大小，沿用之前查到的
+                    self.stale = old != self.meta or "repo" not in c
             except (ValueError, KeyError, OSError):
                 pass
 
@@ -1201,22 +1511,139 @@ class PRCache:
 
     def save(self):
         _count(pr_fetched=1) if self.dirty else _count(pr_cached=1)
-        if not (_cache_enabled and self.dirty and self.updated_at):
+        detail = self.data.get("detail") or {}
+        if self.meta["additions"] is None and detail.get("additions") is not None:
+            self.meta.update({k: detail.get(k) for k in PR_SIZE}); self.stale = True
+        if not (_cache_enabled and (self.dirty or self.stale) and self.updated_at):
             return
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
-            json.dump({"updated_at": self.updated_at, "data": self.data}, open(tmp, "w"))
+            with open(tmp, "w") as f:
+                json.dump({"updated_at": self.updated_at, "repo": self.repo, "number": self.number, "pr": self.meta,
+                           "data": self.data}, f)
             os.replace(tmp, self.path)
         except OSError:
             pass
 
 
-def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, jira_url=DEFAULT_JIRA_URL):
+PR_META_BATCH = 100     # 一個 GraphQL 請求查幾個 PR 的基本資料（只查欄位，一個請求約 1 點）
+PR_SIZE = ("additions", "deletions", "changed_files")
+
+
+def query_pr_meta(repo, numbers):
+    """一次查一批 PR 的基本資料，回傳 {編號: pr_meta}。查太多逾時就對半拆，單一個還是不行就跳過。"""
+    owner, name = repo.split("/")
+    fields = " ".join(f"p{n}: pullRequest(number: {n}) {{ {PR_FIELDS} {PR_SIZE_FIELDS} }}" for n in numbers)
+    try:
+        got = graphql(f"query($o: String!, $n: String!) {{ repository(owner: $o, name: $n) {{ {fields} }} }}",
+                      {"o": owner, "n": name}, partial=True, give_up=2).get("repository") or {}
+    except RuntimeError as e:
+        if len(numbers) == 1:
+            print(f"  {repo}#{numbers[0]} 的基本資料查不到，略過（{e}）", file=sys.stderr)
+            return {}
+        mid = len(numbers) // 2
+        return {**query_pr_meta(repo, numbers[:mid]), **query_pr_meta(repo, numbers[mid:])}
+    return {n: pr_meta(got[f"p{n}"]) for n in numbers if got.get(f"p{n}")}
+
+
+def fill_pr_meta(repo, files):
+    """替快取檔案補上基本資料。files 是 {PR 編號: 檔案路徑}，回傳補了幾個。"""
+    numbers = sorted(files)
+
+    def run(batch):
+        done = 0
+        for n, meta in query_pr_meta(repo, batch).items():
+            try:
+                with open(files[n]) as f:
+                    c = json.load(f)
+                c.update(repo=repo, number=n, pr=meta)
+                with open(files[n] + ".tmp", "w") as f:
+                    json.dump(c, f)
+                os.replace(files[n] + ".tmp", files[n])
+                done += 1
+            except (OSError, ValueError):
+                pass
+        return done
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return sum(pool.map(run, [numbers[i:i + PR_META_BATCH] for i in range(0, len(numbers), PR_META_BATCH)]))
+
+
+def backfill_pr_meta():
+    """替快取裡還沒有基本資料的 PR 補上作者、標題、大小。只查缺的，不重抓留言；中斷了再跑會接著補。"""
+    todo, unknown, top = {}, [], {}
+    print("找出快取裡缺基本資料的 PR ...", file=sys.stderr)
+    for rel in _cache_files():
+        if not rel.startswith("pr" + os.sep):
+            continue
+        try:
+            with open(os.path.join(CACHE_DIR, rel)) as f:
+                c = json.load(f)
+            if (c.get("pr") or {}).get("additions") is not None and c.get("repo"):
+                top[c["repo"]] = max(top.get(c["repo"], 0), c["number"])
+                continue
+            ref = (c["repo"], c["number"]) if c.get("repo") else _old_pr_ref(c["data"], os.path.basename(rel))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if ref:
+            top[ref[0]] = max(top.get(ref[0], 0), ref[1])
+            todo.setdefault(ref[0], {})[ref[1]] = os.path.join(CACHE_DIR, rel)
+        else:
+            unknown.append(rel)
+    for rel, at in _trace_by_name(unknown, top).items():
+        todo.setdefault(at["repo"], {})[at["number"]] = os.path.join(CACHE_DIR, rel)
+        unknown.remove(rel)
+    total = sum(map(len, todo.values()))
+    print(f"  {total} 個 PR，約 {sum(-(-len(f) // PR_META_BATCH) for f in todo.values())} 個請求"
+          + (f"；另外 {len(unknown)} 個舊檔案是空的，認不出是哪個 PR，略過" if unknown else ""), file=sys.stderr)
+    for repo, files in sorted(todo.items()):
+        print(f"  {repo}：補了 {fill_pr_meta(repo, files)}/{len(files)}", file=sys.stderr)
+
+
+def _old_pr_ref(data, filename):
+    """舊的 PR 檔案沒記是哪個 PR：從裡面的網址認，再用檔名（來源的雜湊）確認。認不出來回傳 None。"""
+    for item in [data.get("detail") or {}] + [i for k in PR_LISTS for i in data.get(k) or []]:
+        for v in item.values():
+            m = re.match(r"https://(?:api\.github\.com/repos|github\.com)/([\w.-]+/[\w.-]+)/(?:pulls?|issues)/(\d+)\b", v) \
+                if isinstance(v, str) else None
+            if m and hashlib.sha1(f"{m.group(1)}#{m.group(2)}".encode()).hexdigest() + ".json" == filename:
+                return m.group(1), int(m.group(2))
+    return None
+
+
+def repo_is_public(repos):
+    """哪些 repo 是公開的。PR 以外的資料只替公開的 repo 收。查不到的當作非公開。"""
+    parts = " ".join(f'r{i}: repository(owner: "{r.split("/")[0]}", name: "{r.split("/")[1]}") {{ isPrivate }}'
+                     for i, r in enumerate(repos))
+    got = graphql(f"query {{ {parts} }}", {}, partial=True, give_up=3)
+    return {r for i, r in enumerate(repos) if (got.get(f"r{i}") or {}).get("isPrivate") is False}
+
+
+def profile_names(users):
+    """每個人 GitHub 個人頁上公開的名字，用來在 mailing list 和 wiki 上認人。"""
+    names = {}
+    for i in range(0, len(users), 100):
+        batch = users[i:i + 100]
+        got = graphql("query { " + " ".join(f'u{k}: user(login: "{u}") {{ name }}' for k, u in enumerate(batch)) + " }", {}, partial=True, give_up=3)
+        names.update({u: [(got.get(f"u{k}") or {}).get("name")] for k, u in enumerate(batch)})
+    return names
+
+
+# --- 出題的一筆資料：誰開的題目、被誰的 PR 做完 ---
+def handed_off_row(source, iid, opener, opener_login, title, url, created, body, pr):
+    return {"id": iid, "source": source, "title": title, "url": url, "opener": opener, "opener_login": opener_login,
+            "created_at": created, "desc_len": len(body), "body": body if opener_login else None,   # 內文只存名單上的人開的
+            "closed_by": {"number": pr["number"], "title": pr["title"], "url": pr["url"], "merged_at": pr["_merged_at"],
+                          "author": (pr.get("author") or {}).get("login"), "author_association": pr.get("authorAssociation")}}
+
+
+def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, jira_url=DEFAULT_JIRA_URL, store=None, names=None):
     """抓一群人在一個 repo 的活動，回傳 {user: 統計結果}。
     搜尋是分批合併查的，每個 PR 的留言只抓一次，再拆給有參與的人。
     commits 一律會抓（判斷關掉但有進 default branch 的 PR 要用）。
-    jira_project：這個 repo 的題目在 JIRA 時的 project key；None 表示從 commit 訊息自動判斷，"" 表示強制不用 JIRA。"""
+    jira_project：這個 repo 的題目在 JIRA 時的 project key；None 表示從 commit 訊息自動判斷，"" 表示強制不用 JIRA。
+    store、names：只有確定公開的 repo 才給，把出題、發版和大家 commit 時用的名字留下來（見 community_sources.py）。"""
     users = list(users)
     user_set = set(users)
     print(f"\n== {repo}（{len(users)} 人）==", file=sys.stderr)
@@ -1234,6 +1661,8 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
         login = (c.get("author") or {}).get("login")
         if login in user_set:
             commits_by_user[login] += 1
+            if names is not None:
+                names.setdefault(login, []).append(((c.get("commit") or {}).get("author") or {}).get("name"))
         for n in re.findall(r"(?<![\w/])#(\d+)(?!\d)", (c.get("commit") or {}).get("message") or ""):
             closed_by_commit.setdefault(int(n), c)
     print(f"  {_elapsed(t0, s0)}", file=sys.stderr)
@@ -1251,7 +1680,12 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
     print("搜尋出題被接走的 issue" + (f"（JIRA {jira_project}）" if jira_project else "") + " ...", file=sys.stderr)
     t0, s0 = time.time(), _snapshot()
     issues_by_user = collect_handed_off(repo, since, until, users, jira_names or {u.lower(): u for u in users},
-                                        jira_project or None, jira_url, closed_by_commit)
+                                        jira_project or None, jira_url, closed_by_commit, store)
+    if store:
+        try:
+            sources.save_releases(store, repo, get(f"{API}/repos/{repo}/releases", {"per_page": 100})[0])
+        except RuntimeError as e:
+            store.note(f"releases:{repo}", "failed", why="這次沒抓到")
     print(f"  {_elapsed(t0, s0)}", file=sys.stderr)
 
     login = lambda r: (r.get("user") or {}).get("login")
@@ -1260,6 +1694,7 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
         """別人的留言算不算實質意見（判斷受評者是不是第一個留實質意見的人）。和受評者用同一套標準。"""
         return is_substantive(kind, c.get("body"))
 
+    no_size = {}    # 快取裡還沒有改動大小的 PR → 檔案，最後一起批次查
     # 3. 每個 PR 抓一次留言，拆給每個有參與的人。回傳 {user: (mine, own_row, review_row, backport_kind)}
     def process_pr(pr):
         num, author = pr["number"], pr["author"]
@@ -1383,6 +1818,8 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
                 score(row)
                 out[author] = (mine, row, None, None, own_meta)
         cache.save()
+        if cache.meta["additions"] is None:
+            no_size[num] = cache.path
         return out
 
     per_user = {u: {"comments": [], "scored": [], "reviewed": [], "own_prs": [], "backports": Counter()} for u in users}
@@ -1406,6 +1843,8 @@ def analyze_repo(repo, users, since, until, jira_names=None, jira_project=None, 
         sys.exit("\n已中斷。")
     pool.shutdown()
     print(f"  {_elapsed(t0, s0)}", file=sys.stderr)
+    if no_size and _cache_enabled:
+        print(f"  補 {len(no_size)} 個 PR 的改動大小：補了 {fill_pr_meta(repo, no_size)} 個", file=sys.stderr)
     print(f"{repo} 合計 {_elapsed(t_repo, s_repo)}", file=sys.stderr)
 
     results = {}
@@ -1721,7 +2160,10 @@ def main():
     ap.add_argument("--cache-repo", metavar="OWNER/REPO",
                     help=f"快取備份放在哪個 GitHub repo 的 Release（tag: cache），預設 {CACHE_REPO}。也可用環境變數 GH_ACTIVITY_CACHE_REPO")
     ap.add_argument("--cache-pull", action="store_true", help="開跑前先從 --cache-repo 下載快取，和本機的合併")
-    ap.add_argument("--cache-push", action="store_true", help="抓完資料後把快取上傳到 --cache-repo")
+    ap.add_argument("--cache-push", action="store_true", help="抓完資料後把快取上傳到 --cache-repo（只上傳確定公開的部分）")
+    ap.add_argument("--backfill", action="store_true", help="替快取裡舊的 PR 補上作者、標題、大小，跑一次就好")
+    ap.add_argument("--sources-only", action="store_true",
+                    help="搭配 --config：只抓提案、mailing list 這些 PR 以外的來源，不重跑評比（上次沒抓到時補抓用）")
     a = ap.parse_args()
     _cache_enabled = not a.no_cache
     if a.cache_dir:
@@ -1742,7 +2184,7 @@ def main():
         cache_repo = normalize_repo(a.cache_repo or os.environ.get("GH_ACTIVITY_CACHE_REPO") or CACHE_REPO)
         if a.cache_pull:
             cache_pull(cache_repo)
-        if not (a.config or a.repo or a.user):
+        if not (a.config or a.repo or a.user or a.backfill):
             # 沒給評比對象：只做快取的拉 / 推就結束
             if a.cache_push:
                 cache_push(cache_repo)
@@ -1750,8 +2192,16 @@ def main():
 
     if not TOKEN:
         sys.exit("未設定 GITHUB_TOKEN，每小時只有 60 次額度，跑不完。請 export GITHUB_TOKEN=... 後再執行。")
+    if a.backfill:
+        if not _cache_enabled:
+            sys.exit("--backfill 不能和 --no-cache 一起用")
+        backfill_pr_meta()
+        if not (a.config or a.repo or a.user):
+            if a.cache_push:
+                cache_push(cache_repo)
+            return
 
-    jira_cfg, jira_url = {}, DEFAULT_JIRA_URL
+    jira_cfg, jira_url, extra_lists = {}, DEFAULT_JIRA_URL, []
     if a.config:
         cfg = load_config(a.config)
         since, until = cfg.get("since") or a.since, cfg.get("until") or a.until
@@ -1766,6 +2216,7 @@ def main():
             people = [dict(person(p), repos=[normalize_repo(r) for r in p["repos"]]) for p in cfg["people"]]
         # 哪些 repo 的題目在 JIRA：{"apache/kafka": "KAFKA"}；值給 null 或 "" 表示強制不用 JIRA。沒列的自動判斷
         jira_cfg = {normalize_repo(r): (k or "") for r, k in (cfg.get("jira") or {}).items()}
+        extra_lists = cfg.get("lists") or []
         jira_url = (cfg.get("jira_url") or DEFAULT_JIRA_URL).rstrip("/")
     elif a.repo and a.user:
         people = [{"user": a.user, "jira": None, "repos": [normalize_repo(a.repo)]}]
@@ -1788,6 +2239,36 @@ def main():
         for repo in p["repos"]:
             repo_users.setdefault(repo, []).append(p["user"])
 
+    # PR 以外的來源只在 --config 模式收，存進快取給人看，不影響分數。只收確定公開的 repo
+    store, names, public = None, {}, set()
+    if a.config and _cache_enabled:
+        try:
+            public = repo_is_public(list(repo_users))
+            names = profile_names([p["user"] for p in people])
+            store = sources.Store(CACHE_DIR)
+        except RuntimeError as e:
+            print(f"問不到哪些 repo 是公開的，這次不收 PR 以外的資料（{e}）", file=sys.stderr)
+
+    def collect_sources():
+        if store:
+            print("\n抓 PR 以外的公開貢獻（抓不到的會跳過）...", file=sys.stderr)
+            t0 = time.time()
+            old = store.coverage.get("people") or {}
+            who = sources.People({u: ns + old.get(u, []) for u, ns in names.items()})
+            try:
+                sources.collect(store, who, sorted(public), since, until, extra_lists)
+            except Exception as e:      # 這一段只是附加資料，壞了也不能賠掉前面跑好的評比
+                print(f"  PR 以外的資料沒收完（{type(e).__name__}: {e}）", file=sys.stderr)
+            print(f"  {time.time() - t0:.1f}s", file=sys.stderr)
+
+    if a.sources_only:
+        if not store:
+            sys.exit("--sources-only 要搭配 --config，而且不能和 --no-cache 一起用")
+        collect_sources()
+        if a.cache_push:
+            cache_push(cache_repo)
+        return
+
     first = next((r for r, us in repo_users.items() if len(us) >= 2), None)
     if first:
         verify_or_semantics(first, since, repo_users[first])
@@ -1799,7 +2280,8 @@ def main():
     for repo, users in repo_users.items():
         try:
             for u, res in analyze_repo(repo, users, since, until,
-                                       jira_names=jira_names, jira_project=jira_cfg.get(repo), jira_url=jira_url).items():
+                                       jira_names=jira_names, jira_project=jira_cfg.get(repo), jira_url=jira_url,
+                                       store=store if repo in public else None, names=names if repo in public else None).items():
                 results_by_user[u].append(res)
         except RepoInaccessible as e:
             print(f"  跳過：{e}", file=sys.stderr)
@@ -1807,6 +2289,7 @@ def main():
     for repo in skipped:
         repo_users.pop(repo)
     print(f"\n全部 {len(repo_users)} 個 repo 合計 {_elapsed(t_all, s_all)}\n", file=sys.stderr)
+    collect_sources()
     if a.cache_push:
         cache_push(cache_repo)
 

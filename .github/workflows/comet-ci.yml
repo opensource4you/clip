@@ -20,7 +20,7 @@ on:
       suite:
         description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
         type: choice
-        options: [all, rust, comet, spark, iceberg, tpc, checks]
+        options: [all, rust, comet, spark, iceberg, pyarrow, tpc, checks]
         default: all
 
 permissions:
@@ -35,13 +35,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {image: "comet,iceberg", suite: "comet-shuffle,iceberg-runtime", branch: 66655475be3cbf5b4d79707e11f77067057d5901}
-          - {image: spark, suite: catalyst, branch: a390a20fab9e24cde39d2a327a9227553c3ad9ec}
+          - {suite: "pyarrow-udf-spark-4.0,pyarrow-udf-spark-4.1", p: 2}
+          - {suite: pyarrow-udf-spark-4.2, p: 1}
+          - {suite: "delta-build-gate,benchmark-check", p: 1}
     env:
       ACCOUNT: ${{ inputs.account }}
-      BRANCH: ${{ matrix.branch }}
+      BRANCH: ${{ inputs.branch }}
       SUITE: ${{ matrix.suite }}
-      PARALLEL: 2
+      PARALLEL: ${{ matrix.p }}
     steps:
       - name: Validate inputs
         run: |
@@ -62,13 +63,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             comet
-            garm
           persist-credentials: false
-
-      - name: Prepare the image
-        run: |
-          sudo COMET_IMAGE_TRIAL=1 SUITE="${{ matrix.image }}" HOME=/root bash clip/garm/comet-image.sh prepare
-          df -h .; ls -la /opt/comet-ci
 
       - name: Fetch comet
         run: |

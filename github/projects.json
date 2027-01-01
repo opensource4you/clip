@@ -33,5 +33,10 @@
     "repos": ["sgl-project/sglang"],
     "slack": "sglang",
     "slack_url": "https://opensource4you.slack.com/archives/C0BR07SG5CY"
+  },
+  "luovell": {
+    "repos": ["apache/luovell"],
+    "slack": "apache-luovell",
+    "slack_url": "https://opensource4you.slack.com/archives/C0CHUV7NNCU"
   }
 }
