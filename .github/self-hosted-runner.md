@@ -81,25 +81,28 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-c
 ## comet-ci
 
 [comet-ci](https://github.com/opensource4you/clip/actions/workflows/comet-ci.yml) 跑 Apache DataFusion Comet 在 PR 上的測試
-（Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查），不用在自己的 fork 等。按 Run workflow，填兩格就好：
+（Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查），不用在自己的 fork 等。
+官方在合併前才跑的也先跑：sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。按 Run workflow，填兩格就好：
 
 | 欄位 | 填什麼 |
 |------|--------|
 | `account` | PR 作者的 GitHub 帳號（fork 的名字要是 `datafusion-comet`） |
 | `branch` | PR 的分支 |
 
-`suite` 用預設的 `all` 就全部跑，只想跑其中一種可以選 `rust`、`comet`（Comet 自己的測試）、`spark`、`iceberg`、`tpc` 或 `checks`（格式檢查）。
-`spark` 包含官方在合併前才跑的 sql_hive，所以可能比 PR 上的 CI 早發現問題。
+`suite` 用預設的 `all` 就全部跑，只想跑其中一種可以選 `rust`、`comet`（Comet 自己的測試）、`spark`、`iceberg`、`pyarrow`（PyArrow UDF）、`tpc` 或 `checks`（格式和編譯檢查）。
 
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
-- 不包含 macOS 和其他獨立的 workflow（CodeQL、Miri、PyArrow UDF、Delta），這些看 fork 的 `Comet CI (fork run)`。
+- 不包含 macOS、CodeQL，和官方每天對 main 跑的：其他版本的 Spark（3.5、4.0、4.2）和 Iceberg（1.9、1.10）、Delta 的測試、Miri。
+  每多一個版本幾乎要多跑一整套，粗估全部加上去要多 3 小時以上、約 US$11。PR 改到那些版本時，
+  請 Comet 的 committer 加上[對應的標籤](https://github.com/apache/datafusion-comet/blob/main/.github/workflows/README.md)，官方 CI 就會跑。
+- PyArrow UDF 在容器裡用的是 Python 3.12，官方是 3.11。
 - 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
-- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml` 每個 job 的步驟跑，
+- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml`、`pyarrow_udf_test.yml`、`delta_build_gate.yml` 和 `pr_benchmark_check.yml` 的步驟跑，
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
-實測（Comet main，33 組全部通過，同時跑 12 組）：
+實測（Comet main，當時的 33 組全部通過，同時跑 12 組）：
 
 | 機器 | 總時間 | 準備 | 測試 | 測試時 CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 | 機器費用 |
 |------|--------|------|------|-----------------|--------|--------|------------|----------|----------|
@@ -109,6 +112,7 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-c
 
 費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
+現在是 38 組、同時跑 14 組，用上面每組的時間模擬，總時間差不多，還沒在 GCP 實測。
 最久的一組是 iceberg-extensions（約 70 分鐘），其他組都比它早跑完，再加核心也不會快多少。
 用自己的映像檔時，準備的 9 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
 

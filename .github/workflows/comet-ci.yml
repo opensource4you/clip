@@ -1,5 +1,6 @@
 # 跑 Apache DataFusion Comet 在 PR 上的測試，貢獻者不用在自己的 fork 等：
-# Rust、Comet 自己的測試、Spark SQL（含官方在合併前才跑的 sql_hive）、Iceberg、TPC-H、TPC-DS 和格式檢查。
+# Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查，
+# 還有官方在合併前才跑的 sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。
 # 版本、分組和參數都從要測的那個分支讀（dev/local-ci.sh 和官方的 workflow），所以 Comet 改測試時這裡不用改。
 # 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
 # 機器規格見 .github/self-hosted-runner.md
@@ -35,7 +36,7 @@ jobs:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
-      PARALLEL: 12
+      PARALLEL: 14
     steps:
       - name: Validate inputs
         run: |
@@ -79,7 +80,8 @@ jobs:
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
-          # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
+          # 每組抓 10 GB，同時跑 14 組，其他的等前面跑完。12 組會排不下，總時間比最久的那組 (iceberg-extensions) 還久。
+          # 換成 128 GB 的機器時要改回 12。留 6 GB 給系統
           # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
           work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
           echo "工作目錄: $work"

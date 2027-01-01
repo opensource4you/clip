@@ -93,8 +93,8 @@ done
 [ ${#groups[@]} -gt 0 ] || { echo "::error::這個分支沒有「$*」的測試，可能太舊，要先跟 main 同步"; exit 1; }
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
 slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
-    sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst comet-shuffle
-    iceberg-shard-4 tpch)
+    sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst
+    pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
 sorted=()
 for g in "${slow_first[@]}"; do [[ " ${groups[*]} " != *" $g "* ]] || sorted+=("$g"); done
 for g in "${groups[@]}"; do [[ " ${sorted[*]} " == *" $g "* ]] || sorted+=("$g"); done
