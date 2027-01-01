@@ -44,6 +44,7 @@ ROUNDS=1
 LOG_ROOT="$DEFAULT_LOG_ROOT"
 INTERVAL=30
 SHELL_MODE=false
+DRY_RUN=false
 # 完整測試時每個失敗的測試最多重試幾次，以及失敗超過幾個就不再重試 (多半是真的壞了)
 FULL_TEST_RETRIES=1
 FULL_TEST_RETRY_FAILURES=10
@@ -74,6 +75,7 @@ usage() {
     echo "  -s, --shell            進入容器的互動 shell，不跑測試"
     echo "  -l, --log-dir <路徑>   log 的根目錄 (預設: $DEFAULT_LOG_ROOT)"
     echo "  -i, --interval <秒>    壓力測試的進度回報間隔 (預設: 30)"
+    echo "  -n, --dry-run          只印出 -t 解析出來的 gradle 指令，不啟動容器 (clip 的 kafka-junit workflow 也用這個)"
     echo "  -h, --help             顯示此幫助訊息"
     echo ""
     echo "範例:"
@@ -100,6 +102,7 @@ while [[ "$#" -gt 0 ]]; do
         -l|--log-dir) LOG_ROOT="$2"; shift ;;
         -i|--interval) INTERVAL="$2"; shift ;;
         -s|--shell) SHELL_MODE=true ;;
+        -n|--dry-run) DRY_RUN=true ;;
         -h|--help) usage; exit 0 ;;
         --) echo "錯誤: '-- 指令' 已經移除。指定測試請用 -t，其他指令請用 -s 進容器執行"; exit 1 ;;
         -*) echo "錯誤: 不認得的選項 '$1'"; usage; exit 1 ;;
@@ -123,6 +126,15 @@ fi
 if [ "$SHELL_MODE" = true ] && { [ "$STRESS_MODE" = true ] || [ "${#TESTS[@]}" -gt 0 ]; }; then
     echo "錯誤: -s 是互動模式，不能和 -t、-p、-r 一起用"
     exit 1
+fi
+
+# 只印指令時 stdout 只留指令本身，其他訊息都改到 stderr
+if [ "$DRY_RUN" = true ]; then
+    if [ "${#TESTS[@]}" -eq 0 ]; then
+        echo "錯誤: -n 要和 -t 一起用"
+        exit 1
+    fi
+    exec 3>&1 1>&2
 fi
 
 # 依容器數平分資源，避免多個容器互相搶 CPU 造成假的逾時
@@ -319,6 +331,11 @@ elif [ "$SHELL_MODE" = false ]; then
     if [ "$STRESS_MODE" = false ]; then
         CMD_ARGS+=("-PmaxTestRetries=$FULL_TEST_RETRIES" "-PmaxTestRetryFailures=$FULL_TEST_RETRY_FAILURES")
     fi
+fi
+
+if [ "$DRY_RUN" = true ]; then
+    echo "${CMD_ARGS[*]}" >&3
+    exit 0
 fi
 
 # ==========================================

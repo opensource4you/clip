@@ -4,7 +4,12 @@
 有 job 排隊時 GARM 開一台全新的 VM，跑完就刪掉，所以每個 job 的環境都是乾淨的，VM 上也不會留下任何東西。
 GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 
-同一組測試反覆跑很多次、看穩不穩定，用本機的 `kafka/test-kafka.sh`（`-p`、`-r`、`-t`），不經過 workflow。
+同一組測試反覆跑很多次、看穩不穩定，有兩種做法：
+
+- [kafka-junit](https://github.com/opensource4you/clip/actions/workflows/kafka-junit.yml) 填 `tests`（例如 `KafkaConsumerTest`，多個用逗號分開）和 `rounds`（幾輪）。
+  每輪用新的 JVM，同時最多跑 4 輪，失敗不重試也不會停，結果頁列出每個測試在幾輪裡失敗幾次。最多 1 小時，時間到就停，跑完的照樣算。
+  測 PR 時 `account` 用 `apache`，`revision` 填 `refs/pull/編號/merge`，測的是 GitHub 合好的版本。
+- 本機的 `kafka/test-kafka.sh`（`-p`、`-r`、`-t`），任何一輪失敗就停。
 
 | workflow    | `runs-on`（scale set 的名字） | VM 規格 | 同時最多 | 說明 |
 |-------------|------------------------------|---------|----------|------|
