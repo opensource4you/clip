@@ -4,10 +4,11 @@
 # 機器是動態的：有 job 時 GARM 開一台全新的 VM，跑完就刪掉，所以每個 job 的環境都是乾淨的。
 # 用哪種 VM 由表單上的 machine 決定，見 .github/self-hosted-runner.md
 # 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。設定見 garm/README.md
+# 填了 tests 就只跑那幾個測試，rounds 是重複幾輪，用來看穩不穩定，這時最多 1 小時，見 .github/scripts/kafka/junit_rounds.sh
 # 觸發：Actions -> kafka-junit -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: kafka-junit
-run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.suite }}${{ inputs.flaky && ' flaky' || '' }} retry=${{ inputs.retries }} (${{ inputs.jdk }})${{ inputs.machine != 'openstack-32c-64g' && format(' {0}', inputs.machine) || '' }}"
+run-name: "junit ${{ inputs.account }}/${{ inputs.revision }} ${{ inputs.tests != '' && format('{0} x{1}', inputs.tests, inputs.rounds) || format('{0}{1} retry={2}', inputs.suite, inputs.flaky && ' flaky' || '', inputs.retries) }} (${{ inputs.jdk }})${{ inputs.machine != 'openstack-32c-64g' && format(' {0}', inputs.machine) || '' }}"
 
 on:
   workflow_dispatch:
@@ -16,8 +17,16 @@ on:
         description: GitHub 帳號或組織（例如 apache 或你的帳號）
         default: apache
       revision:
-        description: 分支、tag 或 commit SHA
+        description: 分支、tag 或 commit SHA；測 PR 填 refs/pull/編號/merge
         default: trunk
+      # 規則跟 kafka/test-kafka.sh 的 -t 一樣，module 和 @Flaky 會自動處理
+      tests:
+        description: 只跑這幾個測試，填 Class 或 Class.method，逗號分開；填了就不看 suite、retries、flaky
+        default: ""
+        required: false
+      rounds:
+        description: tests 重複幾輪，每輪用新的 JVM，失敗不重試（最多 1 小時，時間到就停）
+        default: "1"
       suite:
         description: 要跑哪一塊（all 是整個 test；其他選項在舊分支可能有模組不存在）
         type: choice
@@ -56,19 +65,23 @@ jobs:
         "openstack-32c-64g": "kafka-junit",
         "gcp-32c-128g": "kafka-junit-gcp"
       }')[inputs.machine] }}
-    timeout-minutes: 600
+    # 只跑指定的測試時最多 1 小時，script 自己會在 55 分鐘停，留時間整理結果
+    timeout-minutes: ${{ inputs.tests != '' && 60 || 600 }}
     env:
       ACCOUNT: ${{ inputs.account }}
       REVISION: ${{ inputs.revision }}
       SUITE: ${{ inputs.suite }}
       RETRIES: ${{ inputs.retries }}
       FLAKY: ${{ inputs.flaky }}
+      TESTS: ${{ inputs.tests }}
+      ROUNDS: ${{ inputs.rounds }}
       JDK: ${{ inputs.jdk }}
       MACHINE: ${{ inputs.machine }}
     steps:
       # VM 是乾淨的 Ubuntu cloud image，缺這幾個工具
       - name: Install tools
         run: |
+          echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
           # 診斷用：run 50587683666、50302060415 的 runner 是在 VM 裡面被停掉的，最可能是背景的 apt 自動更新
           # 升級套件後 needrestart 重啟了 runner 的 service (還沒證實)。GARM 那邊改成開機時先更新完再裝 runner，
           # 這裡印出 apt 排程的狀態，再發生時可以對時間
@@ -82,12 +95,17 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: clip
-          sparse-checkout: .github/scripts/kafka
+          sparse-checkout: |
+            .github/scripts/kafka
+            kafka
 
       - name: Validate inputs
         run: |
           [[ "$ACCOUNT" =~ ^[A-Za-z0-9-]+$ ]] || { echo "::error::bad account"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::bad revision"; exit 1; }
+          [[ "$TESTS" =~ ^[A-Za-z0-9_.,\ ]*$ ]] || { echo "::error::tests 只能填測試名稱，用逗號分開"; exit 1; }
+          [[ "$ROUNDS" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "::error::rounds 要填 1 到 9999"; exit 1; }
+          [[ -n "${TESTS//[, ]/}" || "$ROUNDS" == 1 ]] || { echo "::error::rounds 要和 tests 一起用"; exit 1; }
           case "$SUITE" in
             all)     tasks="test" ;;
             core)    tasks="core:test" ;;
@@ -121,6 +139,13 @@ jobs:
           echo "COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "COMMIT_SUBJECT=$(git log -1 --format=%s)" >> "$GITHUB_ENV"
 
+      - name: Resolve tests
+        if: inputs.tests != ''
+        run: |
+          cmd=$(bash clip/kafka/test-kafka.sh -n -t "$TESTS" kafka) || { echo "::error::找不到測試，原因見上面"; exit 1; }
+          bash clip/.github/scripts/kafka/check_gradle_command.sh "$cmd"
+          echo "ROUND_COMMAND=$cmd" >> "$GITHUB_ENV"
+
       - name: Run tests
         id: tests
         continue-on-error: true
@@ -145,6 +170,12 @@ jobs:
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
           set -f
+          if [[ -n "$TESTS" ]]; then
+            read -ra cmd <<< "$ROUND_COMMAND"
+            bash clip/.github/scripts/kafka/junit_rounds.sh kafka out/rounds "$ROUNDS" "$workers" \
+              "$(( JOB_START + 55 * 60 ))" "${cmd[@]}"
+            exit
+          fi
           read -ra tasks <<< "$TASKS"
           read -ra extra <<< "$EXTRA"
           cd kafka
@@ -161,10 +192,18 @@ jobs:
             echo "- repo: [${ACCOUNT}/kafka](https://github.com/${ACCOUNT}/kafka)、revision: \`${REVISION}\`"
             echo "- commit: [\`${COMMIT:0:12}\`](https://github.com/${ACCOUNT}/kafka/commit/${COMMIT}) ${COMMIT_SUBJECT}"
             echo "- machine: \`${MACHINE}\`"
-            echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${JDK}\`"
-            [[ "$FLAKY" == "true" ]] && echo "- 只跑 \`@Flaky\` 的測試（\`-Pkafka.test.run.flaky=true\`）"
-            echo "- result: **${{ steps.tests.outcome }}**"
-            python3 clip/.github/scripts/kafka/junit_failures.py kafka --summary
+            if [[ -n "$TESTS" ]]; then
+              echo "- tests: \`${TESTS}\`、rounds: ${ROUNDS}、jdk: \`${JDK}\`"
+              echo "- result: **${{ steps.tests.outcome }}**"
+              mkdir -p out/rounds
+              cp out/rounds/build.log out/gradle.log 2>/dev/null || true
+              python3 clip/.github/scripts/kafka/junit_rounds.py out/rounds "$ROUNDS"
+            else
+              echo "- suite: ${SUITE}（\`${TASKS}\`）、retries: ${RETRIES}、jdk: \`${JDK}\`"
+              [[ "$FLAKY" == "true" ]] && echo "- 只跑 \`@Flaky\` 的測試（\`-Pkafka.test.run.flaky=true\`）"
+              echo "- result: **${{ steps.tests.outcome }}**"
+              python3 clip/.github/scripts/kafka/junit_failures.py kafka --summary
+            fi
             # Gradle 失敗但不是測試失敗（checkstyle、編譯、測試 JVM 掛掉…）時，XML 裡看不到原因，從 log 撈出來
             if [ -f out/gradle.log ] && grep -q '^\* What went wrong:' out/gradle.log; then
               echo "### Gradle 錯誤"
@@ -173,6 +212,13 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # 同樣的內容也印到 log：結果頁只有登入網頁才看得到，log 用 API 就讀得到
+          cat "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$TESTS" ]]; then
+            python3 clip/.github/scripts/kafka/junit_rounds.py out/rounds "$ROUNDS" --traces
+            tar -czf out/test-results.tgz -C out rounds || true
+            exit
+          fi
           (cd kafka && find . -path '*/build/test-results/*' -name 'TEST-*.xml' -print0 \
             | tar -czf ../out/test-results.tgz --null -T -) || true
 

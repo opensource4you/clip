@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 做 comet-ci 用的 GCP 映像檔：工具、套件，和編譯好的 Comet、Spark、Iceberg (Comet main) 都放好，
+# 做 comet-ci 用的 GCP 映像檔：工具、套件，和編譯好的 Comet、Spark、Iceberg (Comet main 的每個版本) 都放好，
 # runner 開機後只要編譯那個 PR 有改的部分。沒有這個映像檔 comet-ci 也能跑，只是每次都從頭下載和編譯。
 #
 # 在 Cloud Shell 跑，兩步：
@@ -13,6 +13,8 @@
 set -euo pipefail
 project=${PROJECT:-opensourceforyou} zone=${ZONE:-asia-east1-b} vm=comet-image family=comet-ci
 g=(gcloud --project "$project" --quiet)
+# full 包含其他 Spark 和 Iceberg 版本，all 只有 PR 上跑的那些
+suite=${SUITE:-full}
 clip=${CLIP_REPO:-https://github.com/opensource4you/clip} ref=${CLIP_REF:-main}
 
 start() {
@@ -23,9 +25,9 @@ start() {
     boot='#!/bin/bash
 # 放到背景：cloud-init 的最後一步要等開機腳本結束，而準備又要等 cloud-init 做完
 systemd-run --unit=comet-image --setenv=HOME=/root --property=StandardOutput=journal+console --property=StandardError=journal+console \
-  bash -c "apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q git && git clone -q --depth 1 --branch '"$ref $clip"' /opt/clip-image && bash /opt/clip-image/garm/comet-image.sh prepare && poweroff"'
+  bash -c "apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q git && git clone -q --depth 1 --branch '"$ref $clip"' /opt/clip-image && SUITE='"$suite"' bash /opt/clip-image/garm/comet-image.sh prepare && poweroff"'
     gcloud beta --project "$project" --quiet compute instances create "$vm" --zone "$zone" --machine-type c2d-standard-16 \
-        --create-disk="boot=yes,auto-delete=yes,size=100,type=pd-ssd,image=projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64,labels=team=comet:purpose=comet-ci-image" \
+        --create-disk="boot=yes,auto-delete=yes,size=200,type=pd-ssd,image=projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64,labels=team=comet:purpose=comet-ci-image" \
         --labels team=comet,purpose=comet-ci-image \
         --subnet garm-asia-east1 --no-service-account --no-scopes \
         --max-run-duration 3h --instance-termination-action DELETE \
@@ -60,7 +62,7 @@ prepare() {
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git podman python3-yaml
     mkdir -p /opt/comet-ci
     git clone -q --depth 1 https://github.com/apache/datafusion-comet /opt/comet-ci/source
-    bash "$here/../comet/test-comet.sh" --prepare -t "${SUITE:-all}" -c "$(nproc)" -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 4096 ))m" \
+    bash "$here/../comet/test-comet.sh" --prepare -t "$suite" -c "$(nproc)" -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 4096 ))m" \
         -l /opt/comet-ci/logs -w /opt/comet-ci/work /opt/comet-ci/source
     # 清掉這台自己的痕跡，從映像檔開的機器才會當成第一次開機
     rm -rf /opt/comet-ci/source /opt/comet-ci/logs /opt/clip-image
