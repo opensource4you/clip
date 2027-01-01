@@ -19,3 +19,5 @@
 | `pyarrow` | PyArrow UDF 的測試，每個 Spark 版本一組：`pyarrow-udf-spark-4.0`、`-4.1`、`-4.2` |
 | `tpc` | TPC-H 和 TPC-DS 的查詢結果對不對：`tpch`、`tpcds`，每次都會先產生 1 GB 的測試資料 |
 | `checks` | 格式檢查（`lint`、`scalafix-syntactic`、各個 Spark 版本的 `lint-java-*`）、`strict-scala-warnings`、`celeborn-*`、`delta-build-gate` 和 `benchmark-check`，用 `--list` 看全部 |
+| `nightly` | 官方每天才跑的，不帶 `-t` 時不會跑：其他 Spark 版本的 `spark` 和 `comet`（例如 `sql_core-1-spark3.5`、`comet-exec-spark4.0_2.13`）、其他版本的 `iceberg`（例如 `iceberg-runtime-1.10`）和 Delta（`delta-*`）。每個版本都要另外編譯，第一次會很久 |
+| `full` | 上面全部 |
