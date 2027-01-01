@@ -35,19 +35,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {suite: "catalyst-spark3.5,sql_core-3-spark3.5", p: 1}
-          - {suite: "catalyst-spark4.0,sql_core-3-spark4.0", p: 1}
-          - {suite: "catalyst-spark4.2,sql_core-3-spark4.2", p: 1}
-          - {suite: "iceberg-runtime-1.9,iceberg-shard-4-1.9", p: 1}
-          - {suite: "iceberg-runtime-1.10,iceberg-shard-4-1.10", p: 1}
-          - {suite: "comet-shuffle-spark3.5_2.12", p: 1}
-          - {suite: "comet-shuffle-spark3.5_2.13", p: 1}
-          - {suite: "comet-shuffle-spark4.0_2.13", p: 1}
-          - {suite: "comet-shuffle-spark4.2_2.13", p: 1}
-          - {suite: "delta-spark3.5_2.12,delta-dev-scripts-python", p: 1}
-          - {suite: "delta-spark4.0_2.13", p: 1}
-          - {suite: "delta-spark4.1_2.13", p: 1}
-          - {suite: "delta-feature-off-build", p: 1}
+          - {suite: "iceberg-extensions-1.9,delta-dev-scripts-python", p: 2}
+          - {suite: "iceberg-extensions-1.10,delta-dev-scripts-python", p: 2}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}

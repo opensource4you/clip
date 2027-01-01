@@ -38,5 +38,5 @@ if [ -n "${CLIP_REPO:-}" ]; then
         say "using the Comet built for Spark $key"
     }
     eval "original_$(declare -f gradlew)"
-    gradlew() { original_gradlew "-Dmaven.repo.local=$CLIP_REPO" "$@"; }
+    gradlew() { original_gradlew "-Dmaven.repo.local=$CLIP_REPO" --init-script "$CLIP_SCRIPTS/test_parallelism.gradle" "$@"; }
 fi

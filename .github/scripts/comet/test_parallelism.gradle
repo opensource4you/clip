@@ -1,0 +1,7 @@
+// Iceberg 1.11 之後才有 testParallelism 這個選項，這裡讓舊版也能用，做法跟它一樣。見 reuse_comet.sh
+allprojects {
+    def forks = System.getProperty('testParallelism')
+    if (forks != null) {
+        tasks.withType(Test).configureEach { maxParallelForks = forks as int }
+    }
+}

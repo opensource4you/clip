@@ -119,7 +119,7 @@ done
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
 slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
     sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst
-    pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
+    delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
 sorted=()
 # 其他版本的照預設版本的那組排
 for b in "${slow_first[@]}"; do
@@ -240,7 +240,7 @@ if [ "$(grep -c 'noformat=true .{CLIP_REPO' "$prepare_sh")" -ne 2 ]; then
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
-export CLIP_M2="$work/m2"
+export CLIP_M2="$work/m2" CLIP_SCRIPTS="$here"
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
 download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|npm (ERR|error) network|scalafix download failed|status code:? (429|5[0-9][0-9])'
