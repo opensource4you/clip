@@ -31,7 +31,7 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | long-run    | `kafka-long-run-gcp` | `c2-standard-30`（Intel），30 核 / 120 GB | 3 |
 
 配額是 N2D 200 核、C2D 100 核、N2 200 核、C2 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核、C2 用 90 核，不會互相搶。
-Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核），comet-ci 兩種機器同時在跑時會開不起來。
+Comet 刻意用 N2，跟 Kafka 分開算配額。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 
