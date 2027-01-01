@@ -22,9 +22,10 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
+| comet-ci    | `comet-ci-128-gcp` | `n2-standard-128`（Intel），128 核 / 512 GB | 1 |
 
-配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 64 核，不會互相搶。
-Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核）。
+配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核，不會互相搶。
+Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核），comet-ci 兩種機器同時在跑時會開不起來。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 
@@ -40,7 +41,7 @@ Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 kafka-e2e 的容器儲存要不要放 tmpfs 不用選，VM 開好後看實際的記憶體決定（至少 128 GB，而且每核至少 3 GB），
 目前只有 `gcp-128c-512g` 符合，其他三種都寫在磁碟上。
 
-comet-ci 只有一種機器，不用選，用法見下面的 [comet-ci](#comet-ci)。
+comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，什麼時候選見下面的 [comet-ci](#comet-ci)。
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
@@ -84,23 +85,30 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 
 [comet-ci](https://github.com/opensource4you/clip/actions/workflows/comet-ci.yml) 跑 Apache DataFusion Comet 在 PR 上的測試
 （Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查），不用在自己的 fork 等。
-官方在合併前才跑的也先跑：sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。按 Run workflow，填兩格就好：
+官方在合併前才跑的也先跑：sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。按 Run workflow，通常填兩格就好：
 
 | 欄位 | 填什麼 |
 |------|--------|
 | `account` | PR 作者的 GitHub 帳號（fork 的名字要是 `datafusion-comet`） |
 | `branch` | PR 的分支 |
 
-`suite` 用預設的 `all` 就全部跑，只想跑其中一種可以選 `rust`、`comet`（Comet 自己的測試）、`spark`、`iceberg`、`pyarrow`（PyArrow UDF）、`tpc` 或 `checks`（格式和編譯檢查）。
+`suite` 決定跑哪些，預設是 `all`：
+
+| `suite` | 跑什麼 |
+|---------|--------|
+| `all`（預設） | 官方在 PR 上和合併前跑的，38 組 |
+| `nightly` | 官方每天才跑的，60 組：Spark 3.5、4.0、4.2 的 Spark SQL 和 Comet 測試、Iceberg 1.9 和 1.10、Delta |
+| `full` | 上面兩個都跑，98 組 |
+| `rust`、`comet`、`spark`、`iceberg`、`pyarrow`、`tpc`、`checks` | `all` 裡的其中一種。`comet` 是 Comet 自己的測試，`pyarrow` 是 PyArrow UDF，`checks` 是格式和編譯檢查 |
+
+`machine` 平常不用改。選 `nightly` 或 `full` 時改選 `gcp-128c-512g`；`all` 換 128 核不會比較快，因為最久的一組就要快 1 小時。
 
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
-- 不包含 macOS、CodeQL，和官方每天對 main 跑的：其他版本的 Spark（3.5、4.0、4.2）和 Iceberg（1.9、1.10）、Delta 的測試、Miri。
-  每多一個版本幾乎要多跑一整套，粗估全部加上去要多 3 小時以上、約 US$11。PR 改到那些版本時，
-  請 Comet 的 committer 加上[對應的標籤](https://github.com/apache/datafusion-comet/blob/main/.github/workflows/README.md)，官方 CI 就會跑。
+- 不包含 macOS、CodeQL 和 Miri，也不包含 Delta 的 S3 測試（要在容器裡再開容器）。
 - PyArrow UDF 在容器裡用的是 Python 3.12，官方是 3.11。
 - 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
-- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml`、`pyarrow_udf_test.yml`、`delta_build_gate.yml` 和 `pr_benchmark_check.yml` 的步驟跑，
+- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml`、`pyarrow_udf_test.yml`、`delta_build_gate.yml`、`pr_benchmark_check.yml` 和 `delta_contrib_test.yml` 的步驟跑，
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
