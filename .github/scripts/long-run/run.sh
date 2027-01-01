@@ -88,7 +88,8 @@ stop)
     echo "::warning::超過時限，停掉 script"; echo cut > "$state/cut"
     pid=$(<"$state/pid")
     kill -TERM -- "-$pid"
-    for _ in $(seq 120); do alive || break; sleep 5; done
+    # 看整個 group，外層的 bash 一收到 TERM 就會結束，script 可能還在收尾
+    for _ in $(seq 120); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 5; done
     kill -KILL -- "-$pid" 2>/dev/null
   fi
   report finish
