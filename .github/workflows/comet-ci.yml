@@ -35,8 +35,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {suite: "pyarrow-udf-spark-4.0,pyarrow-udf-spark-4.1", p: 2}
-          - {suite: "delta-build-gate,benchmark-check", p: 2}
+          - {suite: "iceberg-extensions,lint", p: 2, forks: 2}
+          - {suite: "iceberg-extensions,lint", p: 2, forks: 2}
+          - {suite: "iceberg-extensions,lint", p: 2, forks: 1}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
@@ -85,6 +86,7 @@ jobs:
         run: |
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
+          sed -i "s/testParallelism=2/testParallelism=${{ matrix.forks }}/" clip/.github/scripts/comet/run_tests.sh; grep -n testParallelism= clip/.github/scripts/comet/run_tests.sh
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
           # 每組抓 10 GB，128 GB 的機器同時跑 12 組，其他的等前面跑完。留 6 GB 給系統
           # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
@@ -92,6 +94,21 @@ jobs:
           echo "工作目錄: $work"
           sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
             -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet"
+
+      - name: Class times
+        if: always()
+        run: |
+          nproc; lscpu | grep 'Model name'
+          sudo python3 - <<'PY'
+          import glob, xml.etree.ElementTree as E
+          rows = []
+          for f in glob.glob('logs/*/reports/iceberg-extensions/*.xml'):
+              r = E.parse(f).getroot()
+              rows.append((float(r.get('time')), r.get('timestamp'), r.get('name').split('.')[-1], r.get('tests'), r.get('skipped')))
+          for row in sorted(rows, key=lambda r: r[1]): print('CLASS', *row)
+          print('CLASS total', sum(r[0] for r in rows), len(rows), sum(int(r[3]) for r in rows))
+          PY
+          grep -hE 'took|testParallelism' logs/*/logs/iceberg-extensions.log | tail -5
 
       - name: Summary
         if: always()

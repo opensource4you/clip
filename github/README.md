@@ -84,7 +84,7 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 判斷之前先看兩件事：
 
 - **先看 `coverage.json`**：`failed`、`partial` 是沒抓到，不是那個人沒做。mailing list 和 wiki 抓不到時會直接跳過，下次再補。
-- **mailing list 和 wiki 是用名字認人**：名字來自 GitHub 個人頁和 commit，對不上或同名的 `login` 會是 null。`coverage.json` 的 `people` 列了每個人用哪些名字去對，沒有名字的人一定對不到。
+- **mailing list 和 wiki 是用名字認人**：名字來自 GitHub 個人頁、commit 和 JIRA；寄信用另一個名字的人，他開的提案討論串和 wiki 上的作者對得起來（至少 3 個提案）也認得。對不上或同名的 `login` 會是 null。`coverage.json` 的 `people` 列了每個人用哪些名字去對，沒有名字的人一定對不到。
 
 演講、辦活動、在 Slack 或線下帶人這些沒有地方可以抓，寫在 `contributions.json`，只寫公開的，一筆一行：
 
@@ -99,7 +99,7 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 ```bash
 python3 gh_activity.py --config people_all.json --cache-pull --cache-push   # 拉、跑、推
 python3 gh_activity.py --backfill                                           # 舊 PR 補作者、標題、大小，跑一次就好
-python3 gh_activity.py --config people_all.json --sources-only              # 只補抓 mailing list、wiki
+python3 gh_activity.py --config people_all.json --sources-only              # 只補抓 mailing list、wiki，信件全文一次補完（平常一次最多 600 封）
 ```
 
 ### 上傳的只有公開內容

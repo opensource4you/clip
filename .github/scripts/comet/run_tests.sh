@@ -286,6 +286,8 @@ run_group() {
             printf '%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
             return
         fi
+        # 最久的一組，用 Iceberg 自己的選項開兩個 JVM 同時跑，不然其他組都跑完了還要等它
+        [ "$g" != iceberg-extensions ] || echo systemProp.testParallelism=2 >> "$home/${source_of[$what]}/gradle.properties"
     fi
     [ $what = own ] || tree="$home/${source_of[$what]}"
     marker=$(mktemp)

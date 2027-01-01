@@ -10,6 +10,7 @@
   - 不存 email 位址；信裡引用別人的段落也拿掉。
   - public_view 是上傳前的檢查，欄位沒列在裡面的檔案不會上傳。新增欄位要一起改。
 """
+import glob
 import json
 import os
 import re
@@ -19,11 +20,14 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 TIMEOUT, TRIES, GIVE_UP = 20, 2, 3
-MAIL_TEXT_MAX = 600         # 一次執行最多抓幾封信的全文（只抓名單上的人寫的）；剩下的下次執行再補
+MAIL_TEXT_MAX = 600         # 一次執行最多抓幾封信的全文（只抓名單上的人寫的）；剩下的下次執行再補。
+                            # --sources-only 是特地來補的，不設上限
+MAIL_WORKERS = 4            # 同時抓幾封信。對方是 ASF 大家共用的機器，不要開太大
 TEXT_MAX = 6000             # 一封信最多存幾個字
 LISTS_API = "https://lists.apache.org/api"
 WIKI_API = "https://cwiki.apache.org/confluence/rest/api/content/search"
@@ -80,6 +84,8 @@ def name_keys(name):
     words = re.findall(r"[a-z]+|[\u3400-\u9fff]+", name)
     latin, han = [w for w in words if w < "\u3400"], [w for w in words if w >= "\u3400"]
     keys = {w for w in han if len(w) >= 2}
+    if "(" in name:
+        keys |= name_keys(re.sub(r"\([^)]*\)?", " ", name))      # Siao-Ming(Tom) Wang：括號裡的別名有沒有寫都算
     if len(latin) >= 2:
         keys |= {k for i in range(len(latin)) for k in ["".join(latin[i:] + latin[:i])] if len(k) >= 6}
     return keys
@@ -91,6 +97,9 @@ class People:
     def __init__(self, names):
         self.names = {u: sorted(set(filter(None, ns))) for u, ns in names.items()}
         self.logins = {u.lower(): u for u in names}
+        self._index()
+
+    def _index(self):
         self.by_key = {}
         for u, ns in self.names.items():
             for k in {k for n in ns for k in name_keys(n)}:
@@ -100,8 +109,39 @@ class People:
         """account 是那個網站上的帳號，和 GitHub login 完全相同就算同一個人（和 JIRA 的規則一樣）。"""
         if account and account.lower() in self.logins:
             return self.logins[account.lower()]
+        squeezed = re.sub(r"[\W_]+", "", name or "").lower()
+        if len(squeezed) >= 6 and squeezed in self.logins:       # 名字就是帳號：XiaoMing Li → XiaoMingLi
+            return self.logins[squeezed]
         hits = {self.by_key.get(k) for k in name_keys(name)} - {None}
         return hits.pop() if len(hits) == 1 else None
+
+    def learn(self, pairs):
+        """pairs 是 [(login, 名字)]，來自其他公開來源。"""
+        for u, name in pairs:
+            u = self.logins.get((u or "").lower())
+            if u and name and name not in self.names[u]:
+                self.names[u] = sorted([*self.names[u], name])
+        self._index()
+
+
+SAME_AUTHOR_MIN = 3
+
+
+def names_from_proposals(store):
+    """有人寄信用的名字和 GitHub 上完全不同（一邊中文一邊英文）。提案的頁面是用帳號建的，討論串通常是作者自己開，
+    所以同一個寄件人開的串，至少 SAME_AUTHOR_MIN 個提案、八成以上都是同一個人寫的，就當成是他。回傳 [(login, 名字)]。"""
+    authors = {p["proposal"]: p["login"] for space, _ in WIKI.values() for p in (store.load(f"wiki/{space}.json") or {"pages": {}})["pages"].values()}
+    started = defaultdict(set)
+    for path in glob.glob(os.path.join(store.root, "lists", "*", "*.json")):
+        for m in (store.load(os.path.relpath(path, store.root)) or {}).get("messages", []):
+            if m["starts_thread"] and m["topic"] in ("discuss", "vote") and m["proposal"] in authors and "(email)" not in m["name"]:
+                started[m["name"]].add(m["proposal"])
+    out = []
+    for name, props in started.items():
+        login, n = Counter(authors[p] for p in props).most_common(1)[0]
+        if login and n >= SAME_AUTHOR_MIN and n >= 0.8 * len(props):
+            out.append((login, name))
+    return out
 
 
 # ---- 快取檔案和涵蓋範圍 ---------------------------------------------------------
@@ -209,14 +249,19 @@ def collect_list(store, people, address, since, until, budget):
         if doc:
             seen = True
             changed = False
+            todo = []
             for r in doc["messages"]:
                 r_login = people.find(r["name"])      # 名單或名字後來補了，舊的月份也跟著認得出來
                 if r_login != r["login"]:
                     r["login"], changed = r_login, True
-                if not r["login"] or "text" in r:
-                    continue
-                mail = fetch_json(f"{LISTS_API}/email.lua?" + urllib.parse.urlencode({"id": r["id"]})) if budget[0] > 0 else None
-                budget[0] -= 1
+                if r["login"] and "text" not in r:
+                    todo.append(r)
+            now_, later = todo[:max(budget[0], 0)], todo[max(budget[0], 0):]
+            budget[0] -= len(now_)
+            short += len(later)
+            with ThreadPoolExecutor(max_workers=MAIL_WORKERS) as pool:
+                mails = list(pool.map(lambda r: fetch_json(f"{LISTS_API}/email.lua?" + urllib.parse.urlencode({"id": r["id"]})), now_))
+            for r, mail in zip(now_, mails):
                 if not isinstance(mail, dict) or mail.get("private") is not False:
                     short += 1
                     continue
@@ -301,16 +346,18 @@ def lists_of(repos, extra=()):
     return [a for a in dict.fromkeys(found) if a not in bad]
 
 
-def collect(store, people, repos, since, until, extra_lists=()):
-    """repos 只能給確定公開的。"""
+def collect(store, people, repos, since, until, extra_lists=(), text_max=MAIL_TEXT_MAX):
+    """repos 只能給確定公開的。text_max 是這次最多抓幾封信的全文。"""
     _fails.clear()
-    store.coverage["people"] = {u: n for u, n in sorted(people.names.items())}
-    budget = [MAIL_TEXT_MAX]
-    for address in lists_of(repos, extra_lists):
-        collect_list(store, people, address, since, until, budget)
     for repo, (space, prefix) in WIKI.items():
         if repo in repos:
             collect_wiki(store, people, space, prefix, since, until)
+    people.learn(names_from_proposals(store))       # 用的是已經存下來的信，第一次跑沒有，下次就認得
+    store.coverage["people"] = {u: n for u, n in sorted(people.names.items())}
+    budget = [text_max]
+    for address in lists_of(repos, extra_lists):
+        print(f"  {address} ...", file=sys.stderr)
+        collect_list(store, people, address, since, until, budget)
     rows = store.coverage["sources"]
     print("  PR 以外的來源：" + "；".join(f"{k} {v['status']}" + (f"（{v['why']}）" if v.get("why") else "")
                                  for k, v in rows.items() if not k.startswith(("issues:", "releases:"))), file=sys.stderr)
