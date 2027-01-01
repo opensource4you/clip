@@ -1,4 +1,4 @@
-# 長時間的壓力測試和效能測試：開一台專用的機器，跑你 branch 裡的 script，跑完就刪掉。不限哪個專案。
+# 長時間的壓力測試和效能測試：開一台專用的機器，跑你 branch 裡的 script，跑完就刪掉。只准 Kafka 和 Comet 的 repo 跑。
 # script 最多跑 11 小時，時間到會被停掉，機器 12 小時內一定消失。
 # 怎麼編譯、怎麼測都寫在 script 裡，這裡只負責開跑、回報進度、存結果、時間到停掉。
 # script 拿得到什麼、中途怎麼看進度和查東西，見 .github/scripts/long-run/run.sh 的開頭
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       repo:
-        description: 帳號/repo，要是公開的（例如 chia7712/kafka）
+        description: 帳號/repo，要是公開的，repo 名稱只能是 kafka 或 datafusion-comet（例如 chia7712/kafka）
         required: true
       revision:
         description: 分支、tag 或 commit SHA
@@ -35,11 +35,13 @@ permissions:
 
 jobs:
   run:
+    # 每組用自己的 scale set，GCP 帳單才分得開。看 repo 名稱決定是哪一組，不看帳號。
+    # 加新的專案要三個地方：GARM 的 scale set、這裡、Validate inputs。
+    # 不在清單上的會落到 GitHub 的機器，在 Validate inputs 被擋掉，不會開 GCP 的機器
     runs-on: >-
-      ${{ fromJSON('{
-        "gcp-30c-120g": "long-run-gcp",
-        "github-4c-16g": "ubuntu-24.04"
-      }')[inputs.machine] }}
+      ${{ inputs.machine == 'gcp-30c-120g' && (
+        endsWith(inputs.repo, '/kafka') && 'kafka-long-run-gcp' ||
+        endsWith(inputs.repo, '/datafusion-comet') && 'comet-long-run-gcp') || 'ubuntu-24.04' }}
     # script 最多 11 小時，剩下的是準備、收尾和上傳。機器要在 12 小時內消失
     timeout-minutes: 710
     env:
@@ -53,7 +55,9 @@ jobs:
     steps:
       - name: Validate inputs
         run: |
-          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::repo 要填 帳號/repo"; exit 1; }
+          shopt -s nocasematch   # runs-on 的 endsWith 不分大小寫
+          [[ "$REPO" =~ ^[a-z0-9-]+/(kafka|datafusion-comet)$ ]] || { echo "::error::$REPO 不能跑。要填 帳號/repo，repo 名稱只能是 kafka 或 datafusion-comet"; exit 1; }
+          shopt -u nocasematch
           [[ "$REVISION" =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$SCRIPT" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && "$SCRIPT" != *..* ]] || { echo "::error::script 要填 repo 裡的路徑"; exit 1; }
 

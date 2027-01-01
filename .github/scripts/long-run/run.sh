@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# long-run workflow 用的：在背景跑 branch 裡的 script，盯著它、回報進度、時間到停掉。不限哪個專案。
+# long-run workflow 用的：在背景跑 branch 裡的 script，盯著它、回報進度、時間到停掉。
 #
 # 用法 (都在 workflow 的工作目錄執行，要測的 repo 在 src/，狀態放在 out/state/)：
 #   run.sh start <script>   在 src/ 底下開始跑，立刻返回
