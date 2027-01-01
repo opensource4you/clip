@@ -13,6 +13,9 @@
 #   tpc        TPC-H 和 TPC-DS 的查詢結果對不對
 #   checks     格式檢查，和其他只編譯就好的檢查
 #   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、tpch、lint ...
+#   nightly    官方每天才跑的：其他 Spark 版本的 Spark SQL 和 Comet 測試、其他版本的 Iceberg、Delta。
+#              all 不包含這些
+#   full       all 加上 nightly
 #   list       印出有哪些組就結束
 #
 # 環境變數:
@@ -66,6 +69,26 @@ iceberg=(iceberg-extensions iceberg-runtime)
 for (( i = 1; i <= $(jq -r .iceberg_shards <<< "$config"); i++ )); do iceberg+=("iceberg-shard-$i"); done
 known=("${comet_own[@]}" "${rows[@]}" "${iceberg[@]}" rust "${pyarrow[@]}" "${tpc[@]}" "${checks[@]}")
 
+# 官方每天才跑的。base_of 是預設版本裡對應的組，comet_of 是要用哪一份編譯好的 Comet (- 是預設的那份)，
+# needs 是要等哪一個準備工作做完，version_of 是 Spark 或 Iceberg 的版本
+nightly=()
+declare -A base_of=() comet_of=() needs=() version_of=() build_opts=()
+extra=$(cd "$comet" && python3 "$here/pr_build.py" list-nightly) || { echo "::error::讀不到 Comet 每天才跑的測試"; exit 1; }
+while IFS=$'\t' read -r g k b; do
+    [ -n "$g" ] || continue
+    nightly+=("$g"); kind[$g]=$k comet_of[$g]=$b base_of[$g]=${g%-spark[0-9]*}
+    [ "$b" = - ] || needs[$g]="comet-$b"
+done <<< "$extra"
+while IFS=$'\t' read -r b k; do [ -z "$b" ] || build_opts[$b]=$k; done < <(cd "$comet" && python3 "$here/pr_build.py" builds)
+while read -r v full; do
+    source_of[spark-$v]="apache-spark-$full"
+    for g in "${rows[@]}"; do nightly+=("$g-spark$v"); version_of[$g-spark$v]=$v base_of[$g-spark$v]=$g needs[$g-spark$v]="spark-$v"; done
+done < <(jq -r '.spark_default as $d | .spark | to_entries[] | select(.key != $d) | "\(.key) \(.value.full)"' <<< "$config")
+while read -r v full; do
+    source_of[iceberg-$v]="apache-iceberg-$full"
+    for g in "${iceberg[@]}"; do nightly+=("$g-$v"); version_of[$g-$v]=$v base_of[$g-$v]=$g needs[$g-$v]="iceberg-$v"; done
+done < <(jq -r '.iceberg_default as $d | .iceberg | to_entries[] | select(.key != $d) | "\(.key) \(.value.full)"' <<< "$config")
+
 groups=()
 add() {
     local g
@@ -73,8 +96,10 @@ add() {
 }
 for want in "$@"; do
     case "$want" in
-        list)    printf '%s\n' "${known[@]}"; exit 0 ;;
+        list)    printf '%s\n' "${known[@]}" "${nightly[@]}"; exit 0 ;;
         all)     add "${known[@]}" ;;
+        nightly) add "${nightly[@]}" ;;
+        full)    add "${known[@]}" "${nightly[@]}" ;;
         comet)   add "${comet_own[@]}" ;;
         spark)   add "${rows[@]}" ;;
         iceberg) add "${iceberg[@]}" ;;
@@ -83,8 +108,8 @@ for want in "$@"; do
         checks)  add "${checks[@]}" ;;
         *)
             want=${want#spark-sql-}
-            if [[ " ${known[*]} " != *" $want "* ]]; then
-                echo "::error::沒有「$want」這一組，可以用: all comet spark iceberg pyarrow tpc checks ${known[*]}"
+            if [[ " ${known[*]} ${nightly[*]} " != *" $want "* ]]; then
+                echo "::error::沒有「$want」這一組，可以用: all nightly full comet spark iceberg pyarrow tpc checks ${known[*]} ${nightly[*]}"
                 exit 1
             fi
             add "$want" ;;
@@ -94,18 +119,22 @@ done
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2026-12-31 在 32 核機器上的實測，不在裡面的 (新加的組) 放最後
 slow_first=(iceberg-extensions sql_core-4 comet-expressions sql_core-1 sql_core-2 comet-exec sql_hive-3 comet-scans tpcds
     sql_hive-1 sql_core-3 sql_hive-4 iceberg-shard-2 rust iceberg-shard-1 iceberg-shard-3 sql_hive-2 catalyst
-    pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
+    delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 comet-shuffle iceberg-shard-4 pyarrow-udf-spark-4.0 delta-build-gate tpch)
 sorted=()
-for g in "${slow_first[@]}"; do [[ " ${groups[*]} " != *" $g "* ]] || sorted+=("$g"); done
+# 其他版本的照預設版本的那組排
+for b in "${slow_first[@]}"; do
+    for g in "${groups[@]}"; do [ "${base_of[$g]:-$g}" != "$b" ] || sorted+=("$g"); done
+done
 for g in "${groups[@]}"; do [[ " ${sorted[*]} " == *" $g "* ]] || sorted+=("$g"); done
 groups=("${sorted[@]}")
 
-spark_groups=() iceberg_groups=() comet_groups=()
+spark_groups=() iceberg_groups=() comet_groups=() versions=()
 for g in "${groups[@]}"; do
+    [ -z "${needs[$g]:-}" ] || { [[ " ${versions[*]} " == *" ${needs[$g]} "* ]] || versions+=("${needs[$g]}"); continue; }
     case "${kind[$g]:-}" in
         rust | pyarrow | checks) ;;
-        comet | tpc) comet_groups+=("$g") ;;
-        *) if [[ "$g" == iceberg-* ]]; then iceberg_groups+=("$g"); else spark_groups+=("$g"); fi ;;
+        comet | tpc | delta) comet_groups+=("$g") ;;
+        *) if [[ "$g" == iceberg-* ]]; then iceberg_groups+=("$g"); else spark_groups+=("$g"); fi; needs[$g]=default ;;
     esac
 done
 if [ "$parallel" -eq 0 ] || [ "$parallel" -gt ${#groups[@]} ]; then parallel=${#groups[@]}; fi
@@ -204,28 +233,68 @@ if ! grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || ! grep -q '^install
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
-export CLIP_M2="$work/m2"
+# 其他版本的 sbt 從哪裡拿 Comet，見 reuse_comet.sh
+# shellcheck disable=SC2016  # 寫進複製的那份，執行時才展開
+sed -i 's/-Dsbt\.log\.noformat=true/& ${CLIP_REPO:+-Dmaven.repo.local=$CLIP_REPO}/' "$prepare_sh"
+if [ "$(grep -c 'noformat=true .{CLIP_REPO' "$prepare_sh")" -ne 2 ]; then
+    echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
+    exit 1
+fi
+export CLIP_M2="$work/m2" CLIP_SCRIPTS="$here"
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
 download_failed='could not retrieve sbt|ResolveException|Error downloading|download error|Connection reset|Could not transfer artifact|Could not (GET|HEAD) |[Cc]ould not download|Failed to fetch|spurious network error|npm (ERR|error) network|scalafix download failed|status code:? (429|5[0-9][0-9])'
-prepare() {
-    local log="$out/logs/prepare-$1.log" attempt
+prepare() { attempt_prepare "$1" bash "$prepare_sh" "$@"; }
+attempt_prepare() {
+    local name=$1 log="$out/logs/prepare-$1.log" attempt; shift
     for attempt in 1 2 3; do
-        say "準備 $1 (第 $attempt 次)"
-        bash "$prepare_sh" "$@" 2>&1 | tee "$log" && return 0
+        say "準備 $name (第 $attempt 次)"
+        "$@" 2>&1 | tee "$log" && return 0
         grep -qE "$download_failed" "$log" || break
         sleep $(( attempt * 20 ))
     done
-    echo "::error::準備 $1 失敗"
-    printf 'prepare-%s\tfailed\t0\n' "$1" >> "$out/status.tsv"
+    echo "::error::準備 $name 失敗"
+    printf 'prepare-%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
     exit 1
+}
+
+# 其他版本的準備。跟預設版本分開放，才能同時準備：
+#   versions/<Spark 和 Scala 版本>/comet、m2   用那個版本編譯好的 Comet，和它的 Maven repo
+#   versions/repo                             只放編譯好的 Comet，sbt 和 Gradle 從這裡拿，其他依賴它們自己下載
+versions_dir="$work/versions"
+compile_comet() {
+    local key=$1 dir="$versions_dir/$1" a
+    mkdir -p "$dir/comet" "$versions_dir/repo/org/apache/datafusion" || return 1
+    rsync -a --delete --filter=':- .gitignore' "$comet/" "$dir/comet/" || return 1
+    mkdir -p "$dir/comet/native/target/ci" "$dir/comet/native/target/release"
+    cp -p "$comet/native/target/ci/"lib*.so "$dir/comet/native/target/ci/" && cp -p "$comet/native/target/ci/"lib*.so "$dir/comet/native/target/release/" || return 1
+    [ -d "$dir/m2" ] || { cp -a --reflink=auto "$work/m2" "$dir/m2.part" && mv "$dir/m2.part" "$dir/m2"; } || return 1
+    # shellcheck disable=SC2086  # 好幾個參數
+    (cd "$dir/comet" && MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$dir/m2" ./mvnw -B install -Prelease -DskipTests ${build_opts[$key]}) || return 1
+    for a in "$dir/m2/org/apache/datafusion/"*"$key"; do
+        rm -rf "$versions_dir/repo/org/apache/datafusion/${a##*/}" && cp -a "$a" "$versions_dir/repo/org/apache/datafusion/" || return 1
+    done
+}
+# 名字是 needs 裡的：comet-<key>、spark-<版本>、iceberg-<版本>
+prepare_version() {
+    local name=$1 v=${1#*-} g targets=()
+    case "$name" in
+        comet-*) attempt_prepare "$name" compile_comet "$v" ;;
+        spark-*)
+            for g in "${groups[@]}"; do [ "${needs[$g]:-}" != "$name" ] || targets+=("${base_of[$g]}"); done
+            attempt_prepare "$name" env CLIP_REPO="$versions_dir/repo" bash "$prepare_sh" spark "$v" "${targets[@]}" ;;
+        iceberg-*)
+            for g in "${groups[@]}"; do [ "${needs[$g]:-}" != "$name" ] || targets+=("${base_of[$g]}"); done
+            attempt_prepare "$name" env CLIP_REPO="$versions_dir/repo" CLIP_GRADLE="$(gradle_tasks "${targets[@]}")" bash "$prepare_sh" iceberg "$v" ;;
+    esac
 }
 
 # --- 測試 -------------------------------------------------------------------
 
 # 官方 pr_build_linux.yml 裡的 job
 run_own_group() {
-    local g=$1 tree=$2 bin="$work/bin/$1"
+    local g=$1 tree=$2 bin="$work/bin/$1" from="$comet" m2="$work/m2"
+    if [ "${comet_of[$g]:--}" != - ]; then from="$versions_dir/${comet_of[$g]}/comet" m2="$versions_dir/${comet_of[$g]}/m2"; fi
     # 官方每個 job 各用一台機器，這裡是同一台一起跑，會動到整台機器的步驟要換掉：
     # apt-get 等別組裝完；update-alternatives 換 gcc、npm install -g 和 git config --global 都只影響這一組
     rm -rf "$bin"; mkdir -p "$tree" "$bin"
@@ -234,6 +303,7 @@ run_own_group() {
     # shellcheck disable=SC2016
     printf '#!/bin/bash\nwhile [ $# -gt 0 ]; do\n  case $1 in --install | --slave) ln -sf "$4" "$(dirname "$0")/$3"; shift 4 ;; *) shift ;; esac\ndone\n' > "$bin/update-alternatives"
     chmod +x "$bin"/*
+    ln -s "$(command -v python3)" "$bin/python"
     export CLIP_TMP="$bin" NPM_CONFIG_PREFIX="$bin/npm" GIT_CONFIG_GLOBAL="$bin/gitconfig" PATH="$bin:$bin/npm/bin:$PATH"
     git config --global safe.directory '*'
     export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$work/m2"
@@ -258,38 +328,45 @@ run_own_group() {
             export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$bin/m2"
         fi
     elif [ "$tree" != "$comet" ]; then
-        rsync -a --exclude=/native/target/ "$comet/" "$tree/" || return 1
+        rsync -a --exclude=/native/target/ "$from/" "$tree/" || return 1
         # 每組自己一份 Maven repo，同時 install 才不會互相蓋到。maven.repo.local.tail 不能用，flatten plugin 看不懂
         # libcomet 旁邊還有一個給 CometNativeUdfSuite 用的 libcomet_test_udfs
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
-        cp -a --reflink=auto "$work/m2" "$tree/.clip-m2" || return 1
+        # Delta 的步驟從官方編譯的位置拿
+        [ "${kind[$g]}" != delta ] || { mkdir -p "$tree/native/target/ci" && cp "$comet/native/target/ci/"lib*.so "$tree/native/target/ci/"; } || return 1
+        cp -a --reflink=auto "$m2" "$tree/.clip-m2" || return 1
         export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$tree/.clip-m2"
     fi
     cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && bash "$bin/steps.sh"
 }
 
 # 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份。
-# 檢查、PyArrow 和 TPC 會在原始碼裡留下東西，所以都用自己的一份
+# 檢查、PyArrow 和 TPC 會在原始碼裡留下東西，其他 Spark 版本的 Comet 在別的地方，所以都用自己的一份
 run_group() {
     local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt
+    local base=${base_of[$1]:-$1} v=${version_of[$1]:-} src local_ci=(bash "$comet/dev/local-ci.sh")
     if [ -n "${kind[$g]:-}" ]; then what=own
-    elif [[ "$g" == iceberg-* ]]; then what=iceberg target=${g#iceberg-}
-    else what=spark target=$g name=spark-sql-$g; fi
-    { [ "$parallel" -gt 1 ] || [[ "${kind[$g]:-}" =~ ^(checks|pyarrow|tpc)$ ]]; } && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
+    elif [[ "$base" == iceberg-* ]]; then what=iceberg target=${base#iceberg-}
+    else what=spark target=$base name=spark-sql-$g; fi
+    src=${source_of[$what${v:+-$v}]:-}
+    # 其他版本的 sbt 和 Gradle 要知道去哪裡拿 Comet，只有改過的那份 local-ci.sh 會看
+    [ -z "$v" ] || local_ci=(env CLIP_REPO="$versions_dir/repo" bash "$prepare_sh")
+    { [ "$parallel" -gt 1 ] || [[ "${kind[$g]:-}" =~ ^(checks|pyarrow|tpc|delta)$ ]] || [ "${comet_of[$g]:--}" != - ]; } \
+        && [ "$g" != rust ] && temp="$work/run/$name" && rm -rf "$temp" && mkdir -p "$temp"
     if [ $what = own ]; then
         tree=${temp:-$comet}; [ "$g" = rust ] && tree="$work/rust/comet"
     elif [ -n "$temp" ]; then
         home=$temp
-        if ! cp -a --reflink=auto "$work/base/${source_of[$what]}" "$home/"; then
+        if ! cp -a --reflink=auto "$work/base/$src" "$home/"; then
             echo "複製原始碼失敗，磁碟可能滿了" | tee "$out/logs/$name.log"
             printf '%s\tfailed\t0\n' "$name" >> "$out/status.tsv"
             return
         fi
         # 最久的一組，用 Iceberg 自己的選項開兩個 JVM 同時跑，不然其他組都跑完了還要等它
-        [ "$g" != iceberg-extensions ] || echo systemProp.testParallelism=2 >> "$home/${source_of[$what]}/gradle.properties"
+        [ "$base" != iceberg-extensions ] || echo systemProp.testParallelism=2 >> "$home/$src/gradle.properties"
     fi
-    [ $what = own ] || tree="$home/${source_of[$what]}"
+    [ $what = own ] || tree="$home/$src"
     marker=$(mktemp)
     mkdir -p "$out/reports/$name"
     # 有些依賴到這裡才下載 (Iceberg 全部都是)。還沒跑到測試就因為下載失敗停掉的話，重來
@@ -298,7 +375,7 @@ run_group() {
         if [ $what = own ]; then
             ( run_own_group "$g" "$tree" )
         else
-            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" bash "$comet/dev/local-ci.sh" "$what" "$target"
+            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" "${local_ci[@]}" "$what" ${v:+"$v"} "$target"
         fi > "$out/logs/$name.log" 2>&1 || result=failed
         find "$tree" -newer "$marker" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' -o -path '*/target/surefire-reports/TEST-*.xml' \) \
             -exec cp -t "$out/reports/$name" {} +
@@ -324,25 +401,43 @@ run_group() {
 # 大機器上每組只看得到 8 核，JVM 才不會每組都照整台的核心數開 GC 執行緒，互相搶 CPU。
 # sql_core-2 在 4 核的機器單獨跑 23 分鐘，在 32 核的機器跟其他 11 組一起跑要 78 分鐘
 slices=$(( $(nproc) / 8 )); [ "$parallel" -gt 1 ] && [ "$slices" -gt 1 ] || slices=0
-declare -A running=() slice_of=()
+declare -A running=() slice_of=() preparing=() ready=()
 load=()
 for (( i = 0; i < slices; i++ )); do load[i]=0; done
 
-# 等到有一組跑完。準備的工作在背景時也算，它的 pid 在 rest_pid
+# 等到有一組，或一個準備工作做完
 wait_one() {
-    local done_pid slice
+    local done_pid slice name code
     # usage 也是背景工作，不能用不帶參數的 wait -n
-    wait -n -p done_pid "${!running[@]}" ${rest_pid:+"$rest_pid"}
-    local code=$?
-    if [ "$done_pid" = "${rest_pid:-}" ]; then
-        # 準備失敗就整個停掉，其他組不用跑完
-        [ "$code" -eq 0 ] || exit 1
-        rest_pid=""
+    wait -n -p done_pid "${!running[@]}" "${!preparing[@]}"
+    code=$?
+    name=${preparing[$done_pid]:-}
+    if [ -z "$name" ]; then
+        unset "running[$done_pid]"
+        slice=${slice_of[$done_pid]:-0}
+        [ "$slices" -eq 0 ] || load[slice]=$(( load[slice] - 1 ))
         return
     fi
-    unset "running[$done_pid]"
-    slice=${slice_of[$done_pid]:-0}
-    [ "$slices" -eq 0 ] || load[slice]=$(( load[slice] - 1 ))
+    unset "preparing[$done_pid]"
+    if [ "$code" -eq 0 ]; then ready[$name]=1; return; fi
+    # 預設版本準備失敗就整個停掉，其他組不用跑完。其他版本的話，只有需要它的組算失敗
+    [ "$name" != default ] || exit 1
+    skip_needing "$name"
+}
+
+# 準備工作 $1 沒做成，需要它的組和準備工作都不跑
+skip_needing() {
+    local g name=$1 rest=()
+    for g in "${pending[@]}"; do
+        if [ "${needs[$g]:-}" = "$name" ]; then printf '%s\tfailed\t0\n' "$g" >> "$out/status.tsv"; else rest+=("$g"); fi
+    done
+    pending=("${rest[@]}"); rest=()
+    local dropped=()
+    for g in "${to_prepare[@]}"; do
+        if [ "${after[$g]:-}" = "$name" ]; then dropped+=("$g"); else rest+=("$g"); fi
+    done
+    to_prepare=("${rest[@]}")
+    for g in "${dropped[@]}"; do skip_needing "$g"; done
 }
 
 start_group() {
@@ -359,59 +454,97 @@ start_group() {
 
 # --- 開始 -------------------------------------------------------------------
 
-[ "${#comet_groups[@]}${#iceberg_groups[@]}${#spark_groups[@]}" = 000 ] || prepare comet
+[ "${#comet_groups[@]}${#iceberg_groups[@]}${#spark_groups[@]}${#versions[@]}" = 0000 ] || prepare comet
+
+# 編譯 Iceberg 這些組要的測試
+gradle_tasks() {
+    local g m=:iceberg-spark:iceberg-spark
+    for g in "$@"; do
+        case "$g" in
+            iceberg-shard-*) printf ' %s' "$m-@:testClasses" ;;
+            iceberg-extensions) printf ' %s' "$m-extensions-@:testClasses" ;;
+            iceberg-runtime) printf ' %s' "$m-runtime-@:integrationClasses" "$m-runtime-@:shadowJar" ;;
+        esac
+    done
+}
 
 # Spark 放後面：它會清掉 Maven repo 裡不完整的依賴再編譯，之後不能再有人動 Maven repo
-prepare_rest() {
-    local g m=:iceberg-spark:iceberg-spark
-    if [ ${#iceberg_groups[@]} -gt 0 ]; then
-        export CLIP_GRADLE=""
-        for g in "${iceberg_groups[@]}"; do
-            case "$g" in
-                iceberg-shard-*) CLIP_GRADLE+=" $m-@:testClasses" ;;
-                iceberg-extensions) CLIP_GRADLE+=" $m-extensions-@:testClasses" ;;
-                iceberg-runtime) CLIP_GRADLE+=" $m-runtime-@:integrationClasses $m-runtime-@:shadowJar" ;;
-            esac
-        done
-        prepare iceberg
-        unset CLIP_GRADLE
-    fi
+prepare_default() {
+    [ ${#iceberg_groups[@]} -eq 0 ] || CLIP_GRADLE=$(gradle_tasks "${iceberg_groups[@]}") prepare iceberg
     [ ${#spark_groups[@]} -eq 0 ] || prepare spark "${spark_groups[@]}"
 }
 
+# 要做哪些準備工作，after 是要等哪一個先做完
+to_prepare=() pending=("${groups[@]}")
+declare -A after=()
+[ "${#iceberg_groups[@]}${#spark_groups[@]}" = 00 ] || to_prepare+=(default)
+for name in "${versions[@]}"; do
+    case "$name" in
+        comet-*) key=${name#comet-} ;;
+        spark-*) key=$(cd "$comet" && python3 "$here/pr_build.py" key "-Pspark-${name#*-}") || exit 1 ;;
+        # Iceberg 一律用這個 Scala 版本
+        iceberg-*) key=$(cd "$comet" && python3 "$here/pr_build.py" key "-Pspark-$(jq -r --arg v "${name#*-}" '.iceberg[$v].spark' <<< "$config") -Pscala-$(jq -r .iceberg_scala <<< "$config")") || exit 1 ;;
+    esac
+    [ -n "${build_opts[$key]:-}" ] || { echo "::error::$name 要的 Comet ($key) 不在官方每天才跑的組合裡，要更新 clip 的 pr_build.py"; exit 1; }
+    [[ " ${to_prepare[*]} " == *" comet-$key "* ]] || to_prepare+=("comet-$key")
+    [ "$name" = "comet-$key" ] || { to_prepare+=("$name"); after[$name]="comet-$key"; }
+done
+run_prepare() { if [ "$1" = default ]; then prepare_default; else prepare_version "$1"; fi; }
+
+# 開始可以開始的準備工作。小機器一次做一個
+start_prepares() {
+    local name rest=()
+    for name in "${to_prepare[@]}"; do
+        if [ -z "${after[$name]:-}" ] || [ -n "${ready[${after[$name]}]:-}" ]; then
+            if [ "$slices" -gt 0 ]; then run_prepare "$name" & preparing[$!]=$name; continue; fi
+            if [ "${#preparing[@]}" -eq 0 ]; then run_prepare "$name" & preparing[$!]=$name; continue; fi
+        fi
+        rest+=("$name")
+    done
+    to_prepare=("${rest[@]}")
+}
+
 if [ "${COMET_CI_PREPARE:-0}" = 1 ]; then
-    prepare_rest
+    pending=()
+    start_prepares
+    while [ "${#preparing[@]}" -gt 0 ]; do wait_one; start_prepares; done
+    grep -q '	failed	' "$out/status.tsv" && exit 1
     say "準備好了，不跑測試"
     exit 0
 fi
 
 echo "共 ${#groups[@]} 組，最多同時跑 $parallel 組: ${groups[*]}"
 echo "每組的 log 在輸出目錄的 logs/，跑完會印結果"
-rest_pid=""
-later=("${groups[@]}")
-if [ "$slices" -gt 0 ]; then
-    # 準備 Iceberg 和 Spark 時大部分的核心閒著，不需要它們的組先開始，留三分之一的位置給編譯
-    later=()
-    prepare_rest & rest_pid=$!
-    for g in "${groups[@]}"; do
-        [ -n "${kind[$g]:-}" ] || { later+=("$g"); continue; }
-        while [ -n "$rest_pid" ] && [ "${#running[@]}" -ge $(( (parallel * 2 + 2) / 3 )) ]; do wait_one; done
-        [ -n "$rest_pid" ] || { later+=("$g"); continue; }
-        [ "${#running[@]}" -gt 0 ] || say "不用等 Iceberg 和 Spark 的組先開始"
-        start_group "$g"
-    done
-    while [ -n "$rest_pid" ]; do wait_one; done
-else
-    prepare_rest
-fi
 
-echo test > "$work/phase"
-say "準備好了，開始跑其他 ${#later[@]} 組"
-for g in "${later[@]}"; do
-    while [ "${#running[@]}" -ge "$parallel" ]; do wait_one; done
-    start_group "$g"
+# 這一組現在能不能開始。其他版本的組也要等預設版本準備好，因為準備時會動 ~/.m2，Hive 的測試會從那裡找 jar
+can_start() {
+    local n=${needs[$1]:-}
+    [ -n "$n" ] || return 0
+    [ -n "${ready[$n]:-}" ] || return 1
+    [[ "$n" == comet-* ]] || [ -n "${ready[default]:-}" ]
+}
+
+[[ " ${to_prepare[*]} " == *" default "* ]] || ready[default]=1
+start_prepares
+while :; do
+    # 還在編譯時留三分之一的位置給它。小機器等全部準備好才開始
+    limit=$parallel
+    if [ "${#preparing[@]}" -gt 0 ]; then
+        limit=$(( (parallel * 2 + 2) / 3 )); [ "$slices" -gt 0 ] || limit=0
+    elif [ "$(cat "$work/phase")" = prepare ]; then
+        echo test > "$work/phase"
+        say "準備好了，還有 ${#pending[@]} 組要開始"
+    fi
+    rest=()
+    for g in "${pending[@]}"; do
+        if [ "${#running[@]}" -lt "$limit" ] && can_start "$g"; then start_group "$g"; else rest+=("$g"); fi
+    done
+    pending=("${rest[@]}")
+    [ "$(( ${#running[@]} + ${#preparing[@]} ))" -gt 0 ] || break
+    wait_one
+    start_prepares
 done
-[ "${#running[@]}" -eq 0 ] || wait "${!running[@]}"
+[ "${#pending[@]}" -eq 0 ] || { echo "::error::有組沒有跑到: ${pending[*]}"; exit 1; }
 echo collect > "$work/phase"
 
 [ "$(wc -l < "$out/status.tsv")" -eq ${#groups[@]} ] && ! grep -q '	failed	' "$out/status.tsv"

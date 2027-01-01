@@ -1,13 +1,14 @@
 # 跑 Apache DataFusion Comet 在 PR 上的測試，貢獻者不用在自己的 fork 等：
 # Rust、Comet 自己的測試、Spark SQL、Iceberg、TPC-H、TPC-DS 和格式檢查，
 # 還有官方在合併前才跑的 sql_hive、PyArrow UDF、Delta 和 benchmark 的編譯檢查。
+# 官方每天才跑的其他 Spark、Iceberg 版本和 Delta 測試要選 nightly 或 full 才會跑。
 # 版本、分組和參數都從要測的那個分支讀（dev/local-ci.sh 和官方的 workflow），所以 Comet 改測試時這裡不用改。
 # 整個 job 用一台 GCP 機器：編譯一次，各組測試同時跑。機器跑完就刪掉，費用算在 team=comet。
 # 機器規格見 .github/self-hosted-runner.md
 # 觸發：Actions -> comet-ci -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: comet-ci
-run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.suite }}"
+run-name: "comet ${{ inputs.account }}/${{ inputs.branch }} ${{ inputs.suite }}${{ inputs.machine != 'gcp-64c-256g' && format(' {0}', inputs.machine) || '' }}"
 
 on:
   workflow_dispatch:
@@ -19,10 +20,18 @@ on:
         description: 分支、tag 或 commit SHA
         default: main
       suite:
-        description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
+        description: 要跑哪一塊（all 是合併前要過的，nightly 是其他 Spark、Iceberg 版本和 Delta，full 是兩個都跑）
         type: choice
-        options: [all, rust, comet, spark, iceberg, pyarrow, tpc, checks]
+        options: [all, full, nightly, rust, comet, spark, iceberg, pyarrow, tpc, checks]
         default: all
+      # 名字是 <在哪裡>-<核數>-<記憶體>，對應的 scale set 寫在 job 的 runs-on
+      #   gcp-64c-256g：all 大約 1 小時
+      #   gcp-128c-512g：跑 full 或 nightly 時用。只跑 all 不會比較快，因為最久的一組就要快 1 小時
+      machine:
+        description: 機器
+        type: choice
+        options: [gcp-64c-256g, gcp-128c-512g]
+        default: gcp-64c-256g
 
 permissions:
   contents: read
@@ -30,13 +39,18 @@ permissions:
 jobs:
   comet:
     # GARM scale set 的名字，不是 label
-    runs-on: comet-ci-gcp
+    runs-on: >-
+      ${{ fromJSON('{
+        "gcp-64c-256g": "comet-ci-gcp",
+        "gcp-128c-512g": "comet-ci-128-gcp"
+      }')[inputs.machine] }}
     timeout-minutes: 240
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
       SUITE: ${{ inputs.suite }}
-      PARALLEL: 14
+      # 每組大約用 2 核、9 GB。all 在 64 核同時跑 14 組就夠，再多也要等最久的那組；12 組會排不下
+      PARALLEL: ${{ inputs.machine == 'gcp-128c-512g' && 44 || (inputs.suite == 'full' || inputs.suite == 'nightly') && 22 || 14 }}
     steps:
       - name: Validate inputs
         run: |
@@ -80,8 +94,7 @@ jobs:
           # 診斷：runner 的 service 中途被停掉時，把是誰停的印到 console (step 結束時它自己會結束)
           bash clip/.github/scripts/kafka/runner_stop_watch.sh &
           # VM 用完就刪，直接用 root 跑容器，省掉 rootless 的設定。
-          # 每組抓 10 GB，同時跑 14 組，其他的等前面跑完。12 組會排不下，總時間比最久的那組 (iceberg-extensions) 還久。
-          # 換成 128 GB 的機器時要改回 12。留 6 GB 給系統
+          # 同時跑 PARALLEL 組，其他的等前面跑完。留 6 GB 給系統
           # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
           work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
           echo "工作目錄: $work"
