@@ -98,7 +98,7 @@ jobs:
           # 用我們自己的映像檔開機時 (garm/comet-image.sh)，已經有一份下載和編譯好的，只編譯這個分支有改的
           work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
           echo "工作目錄: $work"
-          sudo COMET_CI_USAGE=1 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
+          sudo COMET_CI_USAGE=1 COMET_CI_TIMEOUT=110 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
             -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 6144 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet"
 
       - name: Summary

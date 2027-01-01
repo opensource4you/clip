@@ -22,6 +22,7 @@
 #   JAVA_HOME          JDK 17。其他工具見 comet/test-comet.sh 的映像檔
 #   COMET_CI_WORK      放原始碼和編譯結果的地方 (預設 ./comet-ci-work)，留著的話下次只編譯有改的
 #   COMET_CI_PARALLEL  同時跑幾組，0 是全部一起跑 (預設 0)
+#   COMET_CI_TIMEOUT   一組最多跑幾分鐘，超過就停掉算失敗，0 是不限制 (預設 0)
 #   COMET_CI_TZ        進度的時間用哪個時區 (預設 UTC)，不影響測試
 #   COMET_CI_PREPARE   1 就只下載和編譯，不跑測試，做映像檔用 (預設 0)
 #   COMET_CI_USAGE     1 就記錄機器用量，整台機器只跑這個時才有意義 (預設 1)
@@ -291,6 +292,9 @@ prepare_version() {
 
 # --- 測試 -------------------------------------------------------------------
 
+# 卡住的測試不要讓整台機器一直等它
+limited() { timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" "$@"; }
+
 # 官方 pr_build_linux.yml 裡的 job
 run_own_group() {
     local g=$1 tree=$2 bin="$work/bin/$1" from="$comet" m2="$work/m2"
@@ -338,13 +342,13 @@ run_own_group() {
         cp -a --reflink=auto "$m2" "$tree/.clip-m2" || return 1
         export MAVEN_ARGS="$mirror_args -Dmaven.repo.local=$tree/.clip-m2"
     fi
-    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && bash "$bin/steps.sh"
+    cd "$tree" && python3 "$here/pr_build.py" script "$g" > "$bin/steps.sh" && limited bash "$bin/steps.sh"
 }
 
 # 跑一組。同時跑時用自己的一份原始碼，跑完就刪；一組接一組跑時直接用準備好的那份。
 # 檢查、PyArrow 和 TPC 會在原始碼裡留下東西，其他 Spark 版本的 Comet 在別的地方，所以都用自己的一份
 run_group() {
-    local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt
+    local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt code
     local base=${base_of[$1]:-$1} v=${version_of[$1]:-} src local_ci=(bash "$comet/dev/local-ci.sh")
     if [ -n "${kind[$g]:-}" ]; then what=own
     elif [[ "$base" == iceberg-* ]]; then what=iceberg target=${base#iceberg-}
@@ -375,8 +379,10 @@ run_group() {
         if [ $what = own ]; then
             ( run_own_group "$g" "$tree" )
         else
-            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" "${local_ci[@]}" "$what" ${v:+"$v"} "$target"
-        fi > "$out/logs/$name.log" 2>&1 || result=failed
+            SKIP_PREPARE=1 COMET_LOCAL_CI_HOME="$home" limited "${local_ci[@]}" "$what" ${v:+"$v"} "$target"
+        fi > "$out/logs/$name.log" 2>&1
+        code=$?; [ "$code" -eq 0 ] || result=failed
+        [[ "$code" != 124 && "$code" != 137 ]] || echo "::error::$name 跑超過 ${COMET_CI_TIMEOUT:-0} 分鐘或被砍掉" | tee -a "$out/logs/$name.log"
         find "$tree" -newer "$marker" \( -path '*/target/test-reports/TEST-*.xml' -o -path '*/build/test-results/*/TEST-*.xml' -o -path '*/target/surefire-reports/TEST-*.xml' \) \
             -exec cp -t "$out/reports/$name" {} +
         if [ $result = passed ] || [ "$attempt" -eq 3 ] || [ -n "$(ls "$out/reports/$name")" ] \
