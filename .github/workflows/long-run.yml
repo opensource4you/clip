@@ -1,0 +1,231 @@
+# 長時間的壓力測試和效能測試：開一台專用的機器，跑你 branch 裡的 script，最多 11 小時。不限哪個專案。
+# 怎麼編譯、怎麼測都寫在 script 裡，這裡只負責開跑、回報進度、存結果、時間到停掉。
+# script 拿得到什麼、中途怎麼看進度和查東西，見 .github/scripts/long-run/run.sh 的開頭
+# 進度在 check run「long-run #<編號>」，每 5 分鐘更新。中間結果每 2 小時上傳一次（artifact partial-results）。
+# log 和結果都是公開的，不能公開的東西不要在這裡跑。
+# 觸發：Actions -> long-run -> Run workflow（只有對 clip 有 write 權限的人能按）。
+
+name: long-run
+run-name: "long-run ${{ inputs.repo }}@${{ inputs.revision }} ${{ inputs.script }} ${{ inputs.args }} (${{ inputs.hours }}h, ${{ inputs.machine }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: 帳號/repo，要是公開的（例如 chia7712/kafka）
+        required: true
+      revision:
+        description: 分支、tag 或 commit SHA
+        required: true
+      script:
+        description: 要跑的 bash script，填 repo 裡的路徑
+        required: true
+      args:
+        description: 給 script 的參數，用空白分開
+        default: ""
+        required: false
+      hours:
+        description: script 最多跑幾小時，可以有小數，最多 11
+        default: "1"
+      jdk:
+        description: 先裝好的 JDK（Zulu），none 是不裝
+        type: choice
+        options: ["17", "21", "25", none]
+        default: "17"
+      # github-4c-16g 是 GitHub 的免費機器，用來先試 script 會不會動，最多 5 小時，效能數字沒有參考價值
+      machine:
+        description: 機器
+        type: choice
+        options: [github-4c-16g]
+        default: github-4c-16g
+
+permissions:
+  contents: read
+  checks: write   # 把進度寫到 check run
+
+jobs:
+  run:
+    runs-on: >-
+      ${{ fromJSON('{
+        "github-4c-16g": "ubuntu-24.04"
+      }')[inputs.machine] }}
+    # script 最多 11 小時，剩下的是準備、收尾和上傳。機器要在 12 小時內消失
+    timeout-minutes: 710
+    env:
+      REPO: ${{ inputs.repo }}
+      REVISION: ${{ inputs.revision }}
+      SCRIPT: ${{ inputs.script }}
+      SCRIPT_ARGS: ${{ inputs.args }}
+      HOURS: ${{ inputs.hours }}
+      MACHINE: ${{ inputs.machine }}
+      RUN: clip/.github/scripts/long-run/run.sh
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::repo 要填 帳號/repo"; exit 1; }
+          [[ "$REVISION" =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*$ ]] || { echo "::error::bad revision"; exit 1; }
+          [[ "$SCRIPT" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && "$SCRIPT" != *..* ]] || { echo "::error::script 要填 repo 裡的路徑"; exit 1; }
+          ok='^[A-Za-z0-9._/=,:@ -]*$'
+          [[ "$SCRIPT_ARGS" =~ $ok ]] || { echo "::error::args 有不能用的字元"; exit 1; }
+          [[ "$HOURS" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ ]] || { echo "::error::hours 要填數字"; exit 1; }
+          max=11; [[ "$MACHINE" != github-* ]] || max=5
+          minutes=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 0.5 }')
+          (( minutes >= 1 && minutes <= max * 60 )) || { echo "::error::$MACHINE 的 hours 最多 $max"; exit 1; }
+          echo "MINUTES=$minutes" >> "$GITHUB_ENV"
+
+      # 保險：GARM 沒把機器刪掉時，開機滿 12 小時自己關機
+      - name: Power off after 12 hours
+        if: ${{ !startsWith(inputs.machine, 'github-') }}
+        run: sudo shutdown -P "+$(awk '{ printf "%d", 720 - $1 / 60 }' /proc/uptime)"
+
+      - name: Install tools
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=300 update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip unzip
+
+      - uses: actions/checkout@v7
+        with:
+          path: clip
+          sparse-checkout: .github/scripts/long-run
+          persist-credentials: false
+
+      - name: Fetch source
+        run: |
+          git init -q src
+          git -C src fetch -q --no-tags --depth=1 "https://github.com/$REPO" "$REVISION"
+          git -C src checkout -q --detach FETCH_HEAD
+          git -C src log -1 --format='%H %ad %s' --date=iso
+          [ -f "src/$SCRIPT" ] || { echo "::error::repo 裡沒有 $SCRIPT"; exit 1; }
+
+      - uses: actions/setup-java@v6
+        if: inputs.jdk != 'none'
+        with:
+          distribution: zulu
+          java-version: ${{ inputs.jdk }}
+
+      - name: Start
+        id: start
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -ra args <<< "$SCRIPT_ARGS"
+          bash "$RUN" start "$SCRIPT" "${args[@]}"
+
+      # 分成六段，每段最多 2 小時，中間各上傳一次，機器壞掉也不會什麼都沒有。script 結束後剩下的段會跳過
+      - name: Watch 1
+        id: w1
+        if: steps.start.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+      - uses: actions/upload-artifact@v7
+        if: steps.w1.outputs.running == 'true'
+        continue-on-error: true
+        with:
+          name: partial-results
+          path: out/results.tgz
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      - name: Watch 2
+        id: w2
+        if: steps.w1.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+      - uses: actions/upload-artifact@v7
+        if: steps.w2.outputs.running == 'true'
+        continue-on-error: true
+        with:
+          name: partial-results
+          path: out/results.tgz
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      - name: Watch 3
+        id: w3
+        if: steps.w2.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+      - uses: actions/upload-artifact@v7
+        if: steps.w3.outputs.running == 'true'
+        continue-on-error: true
+        with:
+          name: partial-results
+          path: out/results.tgz
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      - name: Watch 4
+        id: w4
+        if: steps.w3.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+      - uses: actions/upload-artifact@v7
+        if: steps.w4.outputs.running == 'true'
+        continue-on-error: true
+        with:
+          name: partial-results
+          path: out/results.tgz
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      - name: Watch 5
+        id: w5
+        if: steps.w4.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+      - uses: actions/upload-artifact@v7
+        if: steps.w5.outputs.running == 'true'
+        continue-on-error: true
+        with:
+          name: partial-results
+          path: out/results.tgz
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
+
+      - name: Watch 6
+        id: w6
+        if: steps.w5.outputs.running == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" watch 7200
+
+      - name: Stop
+        id: stop
+        if: always() && steps.start.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$RUN" stop
+
+      - name: Summary
+        if: always() && steps.start.outcome == 'success'
+        run: |
+          {
+            echo "## long-run $REPO@$REVISION $SCRIPT"
+            echo
+            echo "結束碼：$(cat out/state/exit 2>/dev/null || echo 沒有，時間到被停掉)，$MACHINE，$(lscpu | sed -n 's/^Model name: *//p')"
+            echo
+            cat out/results/summary.md 2>/dev/null || echo "script 沒有寫 summary.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          bash "$RUN" pack
+
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.start.outcome == 'success'
+        with:
+          name: results
+          path: out/results.tgz
+          retention-days: 30
+          compression-level: 0
+
+      - name: Mark failed
+        if: always() && steps.start.outcome == 'success'
+        run: '[ "$(cat out/state/exit 2>/dev/null)" = 0 ]'
