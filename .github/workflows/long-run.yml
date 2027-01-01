@@ -91,13 +91,14 @@ jobs:
         run: bash "$RUN" start "$SCRIPT"
 
       # 分成六段，每段最多 2 小時，中間各上傳一次，機器壞掉也不會什麼都沒有。script 結束後剩下的段會跳過
-      - name: Watch 1
+      - name: 執行中（0 到 2 小時）
         id: w1
         if: steps.start.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w1.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -107,13 +108,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 2
+      - name: 執行中（2 到 4 小時）
         id: w2
         if: steps.w1.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w2.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -123,13 +125,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 3
+      - name: 執行中（4 到 6 小時）
         id: w3
         if: steps.w2.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w3.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -139,13 +142,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 4
+      - name: 執行中（6 到 8 小時）
         id: w4
         if: steps.w3.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w4.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -155,13 +159,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 5
+      - name: 執行中（8 到 10 小時）
         id: w5
         if: steps.w4.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w5.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -171,7 +176,7 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 6
+      - name: 執行中（10 小時之後）
         id: w6
         if: steps.w5.outputs.running == 'true'
         env:
@@ -197,7 +202,8 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           bash "$RUN" pack
 
-      - uses: actions/upload-artifact@v7
+      - name: 上傳結果
+        uses: actions/upload-artifact@v7
         if: always() && steps.start.outcome == 'success'
         with:
           name: results
