@@ -212,7 +212,10 @@ jobs:
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # 同樣的內容也印到 log：結果頁只有登入網頁才看得到，log 用 API 就讀得到
+          cat "$GITHUB_STEP_SUMMARY"
           if [[ -n "$TESTS" ]]; then
+            python3 clip/.github/scripts/kafka/junit_rounds.py out/rounds "$ROUNDS" --traces
             tar -czf out/test-results.tgz -C out rounds || true
             exit
           fi

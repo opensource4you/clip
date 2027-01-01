@@ -4,7 +4,7 @@
 # 用法: junit_rounds.sh <kafka 目錄> <結果目錄> <輪數> <測試 JVM 總數> <最晚停止的時間 (epoch 秒)> <gradle 指令...>
 #   gradle 指令由 kafka/test-kafka.sh -n -t <測試> 產生，例如 ./gradlew :clients:test --tests KafkaConsumerTest
 #
-# - 先編譯一次 (--test-dry-run，不會真的跑測試)，編不過就直接結束。
+# - 先編譯一次 (測試 task 設成跳過)，編不過就直接結束。
 # - 每一輪都是新的測試 JVM，不會因為前面幾百輪留下的物件把記憶體用完。
 # - 最多同時跑 4 輪 (LANES)，各用一份原始碼，JVM 總數平分。
 # - 失敗不重試，也不會停：全部跑完才知道幾輪裡面失敗幾輪。
@@ -21,10 +21,10 @@ lanes=${LANES:-4}
 per_lane=$(( workers / lanes ))
 
 # 每個測試 task 後面加 --rerun，不然 Gradle 看到沒有改動就跳過。跳過 checkstyle：這裡只看測試穩不穩定
-run=() build=()
+run=()
 for a in "$@"; do
-  run+=("$a"); build+=("$a")
-  [[ "$a" =~ ^:([A-Za-z0-9_-]+:)*test$ ]] && { run+=(--rerun); build+=(--test-dry-run); }
+  run+=("$a")
+  [[ "$a" =~ ^:([A-Za-z0-9_-]+:)*test$ ]] && run+=(--rerun)
 done
 # build cache 讓另外幾份原始碼不用重新編譯。--rerun 的測試不會用到 cache
 common=(--continue --build-cache -PmaxTestRetries=0
@@ -33,10 +33,13 @@ common=(--continue --build-cache -PmaxTestRetries=0
 left() { echo $(( deadline - $(date +%s) )); }
 clean_results() { find "$1" -type d -path '*/build/test-results' -prune -exec rm -rf {} +; }
 
+# 測試 task 要用到的全部編好，但測試本身跳過。不用 --test-dry-run：@ClusterTest 這種會被當成沒有測試而失敗
+skip="$out/.skip-tests.gradle"
+echo 'allprojects { tasks.withType(Test).configureEach { onlyIf("只編譯") { false } } }' > "$skip"
 echo "::group::編譯"
 (( $(left) > 0 )) || { echo "::error::還沒開始就超過時間了"; exit 1; }
-(cd "$kafka" && timeout -k 30 "$(left)" "${build[@]}" "${common[@]}" --max-workers="$workers") 2>&1 | tee "$out/build.log"
-rc=${PIPESTATUS[0]}
+(cd "$kafka" && timeout -k 30 "$(left)" "$@" "${common[@]}" --init-script "$skip" --max-workers="$workers") 2>&1 | tee "$out/build.log"
+rc=${PIPESTATUS[0]}; rm -f "$skip"
 echo "::endgroup::"
 [ "$rc" -eq 0 ] || { echo "::error::編譯失敗 (結束碼 $rc)，沒有跑測試"; exit 1; }
 clean_results "$kafka"
@@ -63,6 +66,10 @@ lane() {
     echo "$rc" > "$dst/rc"
     (cd "$dir" && find . -path '*/build/test-results/*' -name 'TEST-*.xml' -print0 | tar -cf - --null -T -) | tar -C "$dst" -xf -
     clean_results "$dir"
+    # 名稱對不到任何測試時每一輪都一樣，不用再跑
+    if [[ "$rc" != 0 ]] && grep -q '^> No tests found for given includes' "$dst/gradle.log"; then
+      echo "::error::有名稱對不到任何測試，停掉"; echo $(( rounds + 1 )) > "$next"
+    fi
     case "$rc" in
       0)   echo "[$(date +%T)] 第 $n 輪通過 ($(( $(date +%s) - start )) 秒)" ;;
       cut) echo "[$(date +%T)] 第 $n 輪時間到，停掉" ;;
@@ -81,5 +88,5 @@ for f in "$out"/*/rc; do
   case "$(<"$f")" in 0) ok=$(( ok + 1 )) ;; cut) ;; *) bad=$(( bad + 1 )) ;; esac
 done
 echo "跑完 $(( ok + bad )) / $rounds 輪：通過 $ok，失敗 $bad"
-(( ok + bad < rounds )) && echo "::warning::時間到了，只跑完 $(( ok + bad )) / $rounds 輪"
+(( ok + bad < rounds )) && echo "::warning::沒有全部跑完，只跑了 $(( ok + bad )) / $rounds 輪"
 (( bad == 0 && ok > 0 ))

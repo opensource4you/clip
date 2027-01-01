@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """整理 junit_rounds.sh 的結果，印出 Markdown 摘要（給 GITHUB_STEP_SUMMARY 用）。
 
-用法: junit_rounds.py <結果目錄> <要跑的輪數>
+用法: junit_rounds.py <結果目錄> <要跑的輪數> [--traces]
 
 列出跑完幾輪、每個失敗的測試在幾輪裡失敗幾次（例外和測試裡的行號），以及最慢的 10 個測試。
+--traces 改成印每種失敗第一次的 stack trace（印到 job log，從 API 就讀得到，不用下載 artifact）。
 """
 import collections
 import pathlib
@@ -12,6 +13,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 MAX_ROWS = 50
+MAX_TRACES, TRACE_LINES = 20, 60
 
 
 def cell(text, limit=200):
@@ -38,6 +40,7 @@ def gradle_error(log):
 def main(argv):
     out, wanted = pathlib.Path(argv[1]), int(argv[2])
     runs, times = collections.Counter(), collections.defaultdict(list)
+    traces = {}   # (測試, 位置) -> (輪, stack trace)
     fails = collections.defaultdict(list)   # 測試 -> [(輪, 例外, 位置)]
     done, cut, broken, cut_failed = [], [], {}, set()
     for d in sorted((p for p in out.iterdir() if p.name.isdigit()), key=lambda p: int(p.name)):
@@ -67,9 +70,16 @@ def main(argv):
                 if bad is not None:
                     failed_here = True
                     trace = bad.text or ""
+                    traces.setdefault((key, where(cls, trace)), (n, trace))
                     fails[key].append((n, bad.get("message") or trace.split("\n", 1)[0], where(cls, trace)))
         if rc != "0" and not failed_here:
             broken[n] = gradle_error(log)
+
+    if "--traces" in argv:
+        for ((cls, name), _), (n, trace) in list(traces.items())[:MAX_TRACES]:
+            print(f"----- 第 {n} 輪 {cls} > {name}")
+            print("\n".join(trace.splitlines()[:TRACE_LINES]), "\n")
+        return
 
     bad_rounds = {n for v in fails.values() for n, _, _ in v} | set(broken)
     print(f"- 跑完 **{len(done)} / {wanted} 輪**，失敗 **{len(bad_rounds)}** 輪"
