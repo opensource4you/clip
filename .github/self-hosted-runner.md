@@ -104,19 +104,20 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
-實測（Comet main，當時的 33 組全部通過，同時跑 12 組）：
+實測（Comet main，全部通過。第一列是現在的 38 組、同時跑 14 組，其他是當時的 33 組、同時跑 12 組）：
 
 | 機器 | 總時間 | 準備 | 測試 | 測試時 CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 | 機器費用 |
 |------|--------|------|------|-----------------|--------|--------|------------|----------|----------|
+| [N2 64 核，38 組](https://github.com/opensource4you/clip/actions/runs/53136668154)（2027-01-01） | 1 小時 7 分鐘 | 8 分鐘 | 58 分鐘 | 44% | 7% | 0% | 125 GB | 82 GB | 約 US$4.0 |
 | [N2 64 核，用自己的映像檔](https://github.com/opensource4you/clip/actions/runs/53051798493)（2027-01-01） | 1 小時 20 分鐘 | 9 分鐘 | 70 分鐘 | 37% | 5% | 0% | 108 GB | 68 GB | 約 US$4.8 |
 | [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53038128685)（2027-01-01） | 1 小時 35 分鐘 | 25 分鐘 | 67 分鐘 | 35% | 5% | 0% | 107 GB | 68 GB | 約 US$5.7 |
 | [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
 費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
-上面三次最久的一組都是 iceberg-extensions（在 64 核約 70 分鐘），其他組都比它早跑完，所以再加核心也不會快多少。
-之後改成 38 組、同時跑 14 組，iceberg-extensions 用 Iceberg 的 `testParallelism` 開兩個 JVM 同時跑。用上面每組的時間模擬，總時間大約 1 小時 5 分鐘，還沒在 GCP 實測。
-用自己的映像檔時，準備的 9 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
+33 組時最久的一組是 iceberg-extensions（在 64 核約 70 分鐘），其他組都要等它。改成用 Iceberg 的 `testParallelism` 開兩個 JVM 同時跑之後是 41 分鐘，
+現在最久的是 comet-expressions 和 sql_core，大約 50 分鐘，所以只跑這 38 組時再加核心也不會快多少。
+用自己的映像檔時，準備的 8 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
 
 ### 映像檔
 
