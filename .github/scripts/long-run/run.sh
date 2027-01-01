@@ -7,6 +7,9 @@
 #   run.sh stop                       還在跑就停掉，印出結尾
 #   run.sh pack                       把 RESULTS_DIR 打包成 out/results.tgz
 #
+# 機器是乾淨的 Ubuntu，只多裝了 git、jq、zip、unzip。JDK 或其他工具由 script 自己裝，有 sudo，
+# 例如 sudo apt-get install -y -q openjdk-17-jdk-headless
+#
 # script 拿到的環境變數：
 #   RESULTS_DIR  結果放這裡，會上傳。資料目錄、編譯的東西不要放進來
 #   DEADLINE     要停下來的時間 (epoch 秒)。過了 10 分鐘還沒停就送 TERM，再 10 分鐘就 KILL
