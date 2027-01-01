@@ -146,6 +146,9 @@ fi
 
 # --- 準備 -------------------------------------------------------------------
 
+# Comet 的 rust-toolchain.toml 會讓第一個 cargo 補裝元件，好幾組同時裝會壞掉，所以先裝好
+(cd "$comet/native" && cargo --version) || { echo "::error::Rust 裝不起來"; exit 1; }
+
 # Maven Central 會擋一次下載太多的 IP，每次都從頭下載的新機器很容易碰到。照官方 CI 的設定改用 Google 的鏡像站
 mirror_env="$work/mirror.env"; : > "$mirror_env"
 (cd "$comet" && python3 "$here/pr_build.py" mirror > "$work/mirror.sh" && GITHUB_ENV="$mirror_env" RUNNER_TEMP="$work" bash -eo pipefail "$work/mirror.sh") || exit 1
