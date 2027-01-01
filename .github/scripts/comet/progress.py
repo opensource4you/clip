@@ -2,7 +2,7 @@
 """把 comet-ci 跑到哪裡寫到 check run，還在跑的時候就看得到，也能用 API 讀。
 
 用法:
-  progress.py create                 建立 check run「comet-ci #<編號>」，印出網址
+  progress.py create                 建立 check run「進度 #<編號>」，印出網址
   progress.py watch <log 的根目錄>   每分鐘看一次，有變就更新，沒變也每 5 分鐘更新一次。一直跑，放在背景
   progress.py finish <輸出目錄> <success|failure|cancelled>
 
@@ -42,6 +42,8 @@ def render(out, now):
     failed = [(n, f"{int(t) / 60:.0f} 分鐘") for n, r, t in done if r == "failed"]
     passed = [(n, f"{int(t) / 60:.0f} 分鐘") for n, r, t in done if r == "passed"]
     total = len(done) + len(part["running"]) + len(part["waiting"])
+    # default 是預設版本，跑 all 就是用這些
+    part["preparing"] = [({"comet": "Comet", "default": "預設版本的 Spark 和 Iceberg"}.get(n, n), t) for n, t in part["preparing"]]
     minutes = lambda items: [(n, f"{(now - t) / 60:.0f} 分鐘") for n, t in sorted(items, key=lambda x: x[1])]
     title = f"跑完 {len(done)} / {total} 組，失敗 {len(failed)}"
     if part["running"] or part["preparing"]:
@@ -75,7 +77,7 @@ def main(argv):
     env = os.environ
     mode = argv[1] if len(argv) > 1 else ""
     if mode == "create":
-        made = call("POST", "", body(None, name=f"comet-ci #{env['GITHUB_RUN_NUMBER']}", head_sha=env["GITHUB_SHA"],
+        made = call("POST", "", body(None, name=f"進度 #{env['GITHUB_RUN_NUMBER']}", head_sha=env["GITHUB_SHA"],
                                      status="in_progress", external_id=env["GITHUB_RUN_ID"]))
         ID.write_text(str(made["id"]))
         print(f"::notice title=進度表::{made['html_url']}")

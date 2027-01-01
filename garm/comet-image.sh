@@ -18,7 +18,7 @@ suite=${SUITE:-full}
 clip=${CLIP_REPO:-https://github.com/opensource4you/clip} ref=${CLIP_REF:-main}
 
 start() {
-    # C2D：不佔 comet-ci runner 用的 N2 額度。
+    # C2D：不佔 comet-ci runner 用的 N2 額度。highmem：好幾個版本同時編譯，64 GB 可能不夠。
     # 準備失敗時機器不會關機，3 小時後自動刪掉，所以看到它關機就是成功
     local boot
     # shellcheck disable=SC2016  # 在那台機器上才展開
@@ -26,13 +26,13 @@ start() {
 # 放到背景：cloud-init 的最後一步要等開機腳本結束，而準備又要等 cloud-init 做完
 systemd-run --unit=comet-image --setenv=HOME=/root --property=StandardOutput=journal+console --property=StandardError=journal+console \
   bash -c "apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q git && git clone -q --depth 1 --branch '"$ref $clip"' /opt/clip-image && SUITE='"$suite"' bash /opt/clip-image/garm/comet-image.sh prepare && poweroff"'
-    gcloud beta --project "$project" --quiet compute instances create "$vm" --zone "$zone" --machine-type c2d-standard-16 \
+    gcloud beta --project "$project" --quiet compute instances create "$vm" --zone "$zone" --machine-type c2d-highmem-16 \
         --create-disk="boot=yes,auto-delete=yes,size=200,type=pd-ssd,image=projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64,labels=team=comet:purpose=comet-ci-image" \
         --labels team=comet,purpose=comet-ci-image \
         --subnet garm-asia-east1 --no-service-account --no-scopes \
         --max-run-duration 3h --instance-termination-action DELETE \
         --metadata "^|^startup-script=$boot"
-    echo "開好了，它會自己準備，做好會關機。大約半小時後跑 save，最晚 3 小時內。"
+    echo "開好了，它會自己準備，做好會關機。大約 1 到 1.5 小時後跑 save，最晚 3 小時內。"
 }
 
 save() {

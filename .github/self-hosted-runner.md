@@ -28,7 +28,7 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
 | comet-ci    | `comet-ci-128-gcp` | `n2-standard-128`（Intel），128 核 / 512 GB | 1 |
-| long-run    | `long-run-gcp`    | `c2-standard-30`（Intel），30 核 / 120 GB | 3 |
+| long-run    | `kafka-long-run-gcp` | `c2-standard-30`（Intel），30 核 / 120 GB | 3 |
 
 配額是 N2D 200 核、C2D 100 核、N2 200 核、C2 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核、C2 用 90 核，不會互相搶。
 Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核），comet-ci 兩種機器同時在跑時會開不起來。
@@ -54,7 +54,8 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 
 ## long-run
 
-[long-run](https://github.com/opensource4you/clip/actions/workflows/long-run.yml) 給沒有自己 workflow 的測試用：壓力測試、效能比較，不限哪個專案。
+[long-run](https://github.com/opensource4you/clip/actions/workflows/long-run.yml) 給沒有自己 workflow 的測試用：壓力測試、效能比較。
+現在只有 `kafka`（任何帳號的 fork 都可以）能跑，其他 repo 會被擋掉。
 常跑、需要特別處理的還是用自己的 workflow（kafka-junit、kafka-e2e、comet-ci）。
 
 1. 把 script 放進 repo 的一個分支。編譯、安裝 JDK、參數都寫在裡面，結果寫到 `$RESULTS_DIR`，
@@ -65,6 +66,9 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機。
 `gcp-30c-120g` 是專用的，C2 沒有其他 workflow 在用，跑滿 12 小時估計約 US$22。C2 只有一種 CPU，不同次的效能數字才好比較。
 repo 要是公開的，log 和結果任何人都看得到，不能公開的東西不要在這裡跑。
+
+每組有自己的 scale set 和 `team` 標籤，GCP 帳單才分得開。workflow 看 repo 名稱決定送到哪一組。
+C2 總共 100 核，所以各組加起來最多三台。要加新的專案：在 GARM 建 `<組名>-long-run-gcp`，再改 `long-run.yml` 的 `runs-on` 和 Validate inputs。
 
 ## 安全設定（clip 是 public repo，務必先做）
 
@@ -124,7 +128,8 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 `machine` 平常不用改。選 `nightly` 或 `full` 時改選 `gcp-128c-512g`；`all` 換 128 核不會比較快，因為最久的一組就要快 1 小時。
 
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
-- 結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
+- 還在跑的時候看 run 頁面左邊的「進度 #編號」：跑完幾組、失敗哪幾組、哪些還在跑，有變就更新。
+- 跑完後結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
 - 不包含 macOS、CodeQL 和 Miri，也不包含 Delta 的 S3 測試（要在容器裡再開容器）。
 - PyArrow UDF 在容器裡用的是 Python 3.12，官方是 3.11。
 - 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
@@ -132,7 +137,7 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
-實測（Comet main，全部通過。第一列是現在的 38 組、同時跑 14 組，其他是當時的 33 組、同時跑 12 組）：
+實測（Comet main。38 組同時跑 14 組，其他列是當時的 33 組、同時跑 12 組，都全部通過）：
 
 | 機器 | 總時間 | 準備 | 測試 | 測試時 CPU 平均 | 等 CPU | 等磁碟 | 記憶體最高 | 磁碟最高 | 機器費用 |
 |------|--------|------|------|-----------------|--------|--------|------------|----------|----------|
@@ -141,7 +146,12 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 | [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53038128685)（2027-01-01） | 1 小時 35 分鐘 | 25 分鐘 | 67 分鐘 | 35% | 5% | 0% | 107 GB | 68 GB | 約 US$5.7 |
 | [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
-費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
+`full` 的 98 組在 [N2 128 核、同時跑 44 組](https://github.com/opensource4you/clip/actions/runs/53156022981)（2027-01-01）：
+1 小時 48 分鐘，準備 21 分鐘、測試 85 分鐘，CPU 平均 49%，記憶體最高 412 GB，磁碟最高 168 GB，約 US$13。
+過 87 組。失敗的 11 組有 1 組是 Comet 的問題（[#8012](https://github.com/apache/datafusion-comet/issues/8012)），
+其他是太多組擠在同一台：sbt 用完 inotify 的上限、兩組寫到同一個 `/tmp` 目錄。現在 workflow 會調高上限，每組也各有自己的 `/tmp`。
+
+費用用每小時 US$7.2、US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
 33 組時最久的一組是 iceberg-extensions（在 64 核約 70 分鐘），其他組都要等它。改成用 Iceberg 的 `testParallelism` 開兩個 JVM 同時跑之後是 41 分鐘，
 現在最久的是 comet-expressions 和 sql_core，大約 50 分鐘，所以只跑這 38 組時再加核心也不會快多少。
@@ -157,7 +167,7 @@ comet-ci 的 runner 可以用我們自己做的映像檔開機（family `comet-c
 ```bash
 git clone https://github.com/opensource4you/clip && cd clip
 bash garm/comet-image.sh start   # 開一台暫時的機器，它自己準備，做好會關機
-bash garm/comet-image.sh save    # 大約半小時後跑：存成映像檔，刪掉那台
+bash garm/comet-image.sh save    # 大約 1 到 1.5 小時後跑：存成映像檔，刪掉那台
 ```
 
 GARM 指到 family，重做之後不用改設定。第一次要先讓 GARM 的角色 `garmRunnerManager` 能讀我們自己的映像檔（`compute.images.useReadOnly`），

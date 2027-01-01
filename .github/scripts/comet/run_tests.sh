@@ -353,6 +353,15 @@ run_own_group() {
         # libcomet 旁邊還有一個給 CometNativeUdfSuite 用的 libcomet_test_udfs
         mkdir -p "$tree/native/target/release"
         cp "$comet/native/target/ci/"lib*.so "$tree/native/target/release/" || return 1
+        # 測試啟動的 HDFS 預設用固定的 port (9866 等)，同時跑兩個 Comet 版本會搶，改成用沒人用的
+        if [ "${kind[$g]}" = comet ] && [ ! -e "$tree/spark/src/test/resources/hdfs-site.xml" ]; then
+            {
+                echo '<!-- Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements. Licensed under the Apache License, Version 2.0: http://www.apache.org/licenses/LICENSE-2.0 -->'
+                echo '<configuration>'
+                printf '  <property><name>dfs.datanode.%s</name><value>127.0.0.1:0</value></property>\n' address http.address ipc.address
+                echo '</configuration>'
+            } > "$tree/spark/src/test/resources/hdfs-site.xml" || return 1
+        fi
         # Delta 的步驟從官方編譯的位置拿
         [ "${kind[$g]}" != delta ] || { mkdir -p "$tree/native/target/ci" && cp "$comet/native/target/ci/"lib*.so "$tree/native/target/ci/"; } || return 1
         cp -a --reflink=auto "$m2" "$tree/.clip-m2" || return 1

@@ -5,7 +5,7 @@
   team         各組花多少，一定要有。總額只看這份
   pr           每組底下的明細，連到 GitHub。值是 org_repo_編號，例如 sgl-project_sglang_57179
   clip-runner  clip 的 runner。值是 scale set 的名字，開頭是組名和 workflow，例如 kafka-e2e-gcp 算在 kafka，
-               連到 kafka-e2e.yml。同一個 workflow 的不同機器合成一項
+               連到 kafka-e2e.yml，kafka-long-run-gcp 連到 long-run.yml。同一個 workflow 的不同機器合成一項
 後兩種少了只是看不到明細。同一天出現在好幾份裡時，只用最新的那份（資料到最後面的），不會加兩次。
 """
 import argparse, csv, datetime as dt, json, os, pathlib, re, sys, urllib.request
@@ -74,7 +74,7 @@ def month(team, extra, links):
             if not t: print(f"::warning::{key}:{x} 分不出是哪一組，沒列成明細"); continue
             if link: links[f"pr:{x}"] = link
             item = f"{key}:{x}"
-            if key == "clip-runner" and (w := next((w for w in WORKFLOWS if (x + "-").startswith(w + "-")), None)):
+            if key == "clip-runner" and (w := next((w for w in WORKFLOWS if (x + "-").startswith((w + "-", f"{t}-{w}-"))), None)):
                 item = f"clip-runner:{w}"; links[item] = {"text": f"clip 跑的 {w.removeprefix(t + '-')} 測試", "link": f"https://github.com/opensource4you/clip/actions/workflows/{w}.yml"}
             for day, v in cost.items():
                 move = min(v, max(out[day, t, "other"], D(0))); out[day, t, "other"] -= move; out[day, t, item] += move
