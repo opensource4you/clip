@@ -7,7 +7,7 @@
 # 觸發：Actions -> long-run -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: long-run
-run-name: "long-run ${{ inputs.repo }}@${{ inputs.revision }} ${{ inputs.script }} ${{ inputs.args }} (${{ inputs.machine }})"
+run-name: "long-run ${{ inputs.repo }}@${{ inputs.revision }} ${{ inputs.script }} (${{ inputs.machine }})"
 
 on:
   workflow_dispatch:
@@ -19,12 +19,8 @@ on:
         description: 分支、tag 或 commit SHA
         required: true
       script:
-        description: 要跑的 bash script，填 repo 裡的路徑
+        description: 要跑的 bash script，填 repo 裡的路徑；參數直接寫在裡面
         required: true
-      args:
-        description: 給 script 的參數，用空白分開
-        default: ""
-        required: false
       # github-4c-16g 是 GitHub 的免費機器，用來先試 script 會不會動，最多 5 小時，效能數字沒有參考價值
       machine:
         description: 機器
@@ -48,7 +44,6 @@ jobs:
       REPO: ${{ inputs.repo }}
       REVISION: ${{ inputs.revision }}
       SCRIPT: ${{ inputs.script }}
-      SCRIPT_ARGS: ${{ inputs.args }}
       # script 最多跑幾分鐘：11 小時，GitHub 的機器一個 job 只能 6 小時，所以是 5 小時
       MINUTES: ${{ startsWith(inputs.machine, 'github-') && 300 || 660 }}
       MACHINE: ${{ inputs.machine }}
@@ -59,8 +54,6 @@ jobs:
           [[ "$REPO" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::repo 要填 帳號/repo"; exit 1; }
           [[ "$REVISION" =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$SCRIPT" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && "$SCRIPT" != *..* ]] || { echo "::error::script 要填 repo 裡的路徑"; exit 1; }
-          ok='^[A-Za-z0-9._/=,:@ -]*$'
-          [[ "$SCRIPT_ARGS" =~ $ok ]] || { echo "::error::args 有不能用的字元"; exit 1; }
 
       # 保險：GARM 沒把機器刪掉時，開機滿 12 小時自己關機
       - name: Power off after 12 hours
@@ -90,9 +83,7 @@ jobs:
         id: start
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          read -ra args <<< "$SCRIPT_ARGS"
-          bash "$RUN" start "$SCRIPT" "${args[@]}"
+        run: bash "$RUN" start "$SCRIPT"
 
       # 分成六段，每段最多 2 小時，中間各上傳一次，機器壞掉也不會什麼都沒有。script 結束後剩下的段會跳過
       - name: Watch 1

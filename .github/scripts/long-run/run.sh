@@ -2,10 +2,10 @@
 # long-run workflow 用的：在背景跑 branch 裡的 script，盯著它、回報進度、時間到停掉。不限哪個專案。
 #
 # 用法 (都在 workflow 的工作目錄執行，要測的 repo 在 src/，狀態放在 out/state/)：
-#   run.sh start <script> [參數...]   在 src/ 底下開始跑，立刻返回
-#   run.sh watch <秒>                 盯著看，最多這麼久；script 結束或超過時限就提早返回
-#   run.sh stop                       還在跑就停掉，印出結尾
-#   run.sh pack                       把 RESULTS_DIR 打包成 out/results.tgz
+#   run.sh start <script>   在 src/ 底下開始跑，立刻返回
+#   run.sh watch <秒>       盯著看，最多這麼久；script 結束或超過時限就提早返回
+#   run.sh stop             還在跑就停掉，印出結尾
+#   run.sh pack             把 RESULTS_DIR 打包成 out/results.tgz
 #
 # 機器是乾淨的 Ubuntu，只多裝了 git、jq、zip、unzip。JDK 或其他工具由 script 自己裝，有 sudo，
 # 例如 sudo apt-get install -y -q openjdk-17-jdk-headless
@@ -54,16 +54,16 @@ pack() {
 
 case "${1:-}" in
 start)
-  shift; script=$1; shift
+  script=$2
   { date -Is; echo "nproc $(nproc)"; uname -r; lscpu; free -g; lsblk; df -h .; } > "$results/env.txt" 2>&1
   deadline=$(( $(date +%s) + MINUTES * 60 )); echo "$deadline" > "$state/deadline"
   # 開了檔案很多的測試要用，預設只有 1024
   sudo prlimit --pid $$ --nofile=1048576:1048576 || true
   # setsid：自己一個 process group，停的時候連它開的 broker 一起停
   RESULTS_DIR=$results DEADLINE=$deadline "${unset_token[@]}" setsid bash -c '
-    cd src; bash "$@"; echo $? > "$0/exit"' "$state" "$script" "$@" > "$results/run.log" 2>&1 < /dev/null &
+    cd src; bash "$1"; echo $? > "$0/exit"' "$state" "$script" > "$results/run.log" 2>&1 < /dev/null &
   echo $! > "$state/pid"
-  echo "開始：$script $*，$(date -d "@$deadline" '+%F %T %Z') 前要停"
+  echo "開始：$script，$(date -d "@$deadline" '+%F %T %Z') 前要停"
   report create
   echo "running=true" >> "$GITHUB_OUTPUT" ;;
 watch)
