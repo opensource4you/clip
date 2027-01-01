@@ -7,6 +7,10 @@
   {
    "text": "正在讓 DataFusion Comet 的 from_utc_timestamp 預設就在 Rust 執行，不必再因為時區格式被標成 Incompatible。",
    "ref": "apache/datafusion-comet#8053"
+  },
+  {
+   "text": "review Comet 的日光節約時間修正時，點出 Rust 測試少了空檔剛好從午夜開始的聖保羅案例。",
+   "ref": "apache/datafusion-comet#8003"
   }
  ],
  "0yukali0": [
@@ -61,7 +65,7 @@
    "ref": "apache/yunikorn-k8shim#1180"
   },
   {
-   "text": "正在讓 YuniKorn 移除某個 queue 的 group limit 時，保留 sibling queue 的用量紀錄。",
+   "text": "讓 YuniKorn 移除某個 queue 的 group limit 時，保留 sibling queue 的用量紀錄。",
    "ref": "apache/yunikorn-core#1282"
   }
  ],
@@ -201,15 +205,11 @@
    "ref": "apache/kafka#24496"
   },
   {
-   "text": "正在用一個 demo 展示 Kafka KIP-1311 如何透過 Metrics.Internal 讓 Time 維持內部 API。",
-   "ref": "apache/kafka#24335"
+   "text": "review Kafka 的 AdminClient 測試時，把原本的修正還原後發現測試照樣通過，指出只有一個 broker 觸發不到要測的情境。",
+   "ref": "apache/kafka#22904"
   }
  ],
  "ChickenBenny": [
-  {
-   "text": "修好 Flyte 在 notification 遺失時 watch stream 失去同步的問題，改成會自動重新同步。",
-   "ref": "flyteorg/flyte#8240"
-  },
   {
    "text": "review Airflow 的 Dag 原始碼權限檢查時，發現 Dag 被標成 stale 後檢查會整個被跳過，幫大家擋下一個權限漏洞。",
    "ref": "apache/airflow#78637"
@@ -217,6 +217,10 @@
   {
    "text": "讓 Airflow 的 Go SDK 在 execution_timeout 到時，會真的把 task 停下來。",
    "ref": "apache/airflow#77489"
+  },
+  {
+   "text": "修好 Airflow 在 fail_fast 的 Dag 執行中移除 task 後，下一次 task 失敗會讓 scheduler 崩潰並反覆重啟的問題。",
+   "ref": "apache/airflow#76191"
   }
  ],
  "chihsuan": [
@@ -279,6 +283,10 @@
   {
    "text": "讓 Airflow 在自訂唯讀 allowed_types 時，SQL deep scan 依然保持開啟。",
    "ref": "apache/airflow#76688"
+  },
+  {
+   "text": "正在讓 vLLM 的 /tokenizer_info 回報真正的 tokenizer 類別名稱，不再是包裝過、transformers 認不得的名字。",
+   "ref": "vllm-project/vllm#67768"
   }
  ],
  "cool9850311": [
@@ -287,12 +295,12 @@
    "ref": "apache/datafusion#27532"
   },
   {
-   "text": "讓 DataFusion 能把 limit 推過計畫中的每一個 window，而不只是第一個。",
-   "ref": "apache/datafusion#26773"
-  },
-  {
    "text": "review DataFusion 浮點排序的修正時，發現開啟 Parquet filter pushdown 後零與負零的順序仍然錯誤。",
    "ref": "apache/datafusion#28233"
+  },
+  {
+   "text": "修好 DataFusion 拿整數和 Decimal32、Decimal64 比較或相加時，小數被丟掉而算錯的問題。",
+   "ref": "apache/datafusion#27474"
   }
  ],
  "CuteChuanChuan": [
@@ -307,12 +315,6 @@
   {
    "text": "為 DataFusion 的 ceil 實作 preimage，讓 ceil(col) = N 這類條件也能用來做 pruning。",
    "ref": "apache/datafusion#28096"
-  }
- ],
- "cychiu8": [
-  {
-   "text": "正在修正 Ozone 覆寫 commit 被拒絕後，cache 裡殘留 OVERWRITTEN_HSYNC_KEY 紀錄的問題。",
-   "ref": "apache/ozone#11897"
   }
  ],
  "dancingactor": [
@@ -377,12 +379,12 @@
    "ref": "apache/yunikorn-core#1210"
   },
   {
-   "text": "讓 Airflow Go SDK 在 task 回傳非 JSON 值時直接失敗，不再卡住。",
-   "ref": "apache/airflow#75601"
-  },
-  {
    "text": "讓 kueuectl 建立 ClusterQueue 時，改用和 API server 相同的規則驗證 quota。",
    "ref": "kubernetes-sigs/kueue#16718"
+  },
+  {
+   "text": "修好 YuniKorn 的 queue 名稱含大寫字母時，使用者和群組限制完全沒有生效的問題。",
+   "ref": "apache/yunikorn-core#1265"
   }
  ],
  "Efutrrionpy": [
@@ -513,7 +515,7 @@
    "ref": "apache/yunikorn-core#1219"
   },
   {
-   "text": "正在修正 YuniKorn REST API 回報的 allocationDelay 永遠是 0 的問題。",
+   "text": "修好了 YuniKorn REST API 回報的 allocationDelay 永遠是 0 的問題。",
    "ref": "apache/yunikorn-core#1285"
   }
  ],
@@ -535,6 +537,14 @@
   {
    "text": "讓 Ozone S3 Gateway 的 AbortMultipartUpload 改走 S3ClientProtocol delegation。",
    "ref": "apache/ozone#12097"
+  },
+  {
+   "text": "修好 ozone local 開三個以上 datanode 時啟動會卡住的問題。",
+   "ref": "apache/ozone#12467"
+  },
+  {
+   "text": "正在讓 Ozone S3 Gateway 的錯誤訊息寫出是哪個條件不成立、哪個 key 受影響。",
+   "ref": "apache/ozone#12453"
   }
  ],
  "hsiang-c": [
@@ -605,16 +615,16 @@
  ],
  "Jadiouo": [
   {
-   "text": "review Ray Pool map_async 的修正時，實測重現 callback 收到的結果順序和 get() 不一致。",
-   "ref": "ray-project/ray#67582"
-  },
-  {
    "text": "正在讓 Ray Data 的 split_at_indices 與 train_test_split 保留資料列的順序。",
    "ref": "ray-project/ray#67739"
   },
   {
    "text": "正在讓 Ray Data 在 zero_copy_batch=False 時，map_groups 和 list 欄位拿到的 batch 也能就地修改。",
    "ref": "ray-project/ray#67743"
+  },
+  {
+   "text": "review Ray Data 的 checkpoint 修正時，實測確認路徑有重複斜線會讓續跑把資料全部重寫一次，並提醒補上新格式的測試。",
+   "ref": "ray-project/ray#68203"
   }
  ],
  "jason810496": [
@@ -693,6 +703,14 @@
   {
    "text": "正在讓 Kafka 的 share fetch 在 record limit 模式下略過沒有 lag 的 partition。",
    "ref": "apache/kafka#24604"
+  },
+  {
+   "text": "讓 vLLM 的 KV offload 在 commit 時把 CPU 快取的查詢合併成一批，不再逐一查每個 key。",
+   "ref": "vllm-project/vllm#77736"
+  },
+  {
+   "text": "正在讓 vLLM 的 KV offload 在 commit 時，對每個次級儲存層只查詢一次。",
+   "ref": "vllm-project/vllm#79005"
   }
  ],
  "justinyeh1995": [
@@ -757,12 +775,12 @@
    "ref": "apache/airflow#76862"
   },
   {
-   "text": "review Airflow XCom 時區修正時，發現 timedelta 序列化版本一改，升級前的 deadline 就會被誤判成有差異。",
-   "ref": "apache/airflow#73748"
-  },
-  {
    "text": "讓 Airflow Common AI 的 agent memory 可以存進 Git repository，每次改動都有紀錄可以回溯。",
    "ref": "apache/airflow#79336"
+  },
+  {
+   "text": "讓 Airflow 的 AnthropicBatchSensor 被中止時，不會連帶取消它只是在等待的 batch。",
+   "ref": "apache/airflow#80113"
   }
  ],
  "LinSimon-901101": [
@@ -955,10 +973,6 @@
  ],
  "PoiBlackTea": [
   {
-   "text": "修正 YuniKorn 搶占判斷的 mock 會清掉其他節點錯誤的問題，避免測試因為錯的原因而通過。",
-   "ref": "apache/yunikorn-core#1211"
-  },
-  {
    "text": "review YuniKorn 拒絕應用程式的 e2e 測試時，指出 queue 不存在時測試也會通過，無法確認真的是 ACL 擋下。",
    "ref": "apache/yunikorn-k8shim#1131"
   },
@@ -977,8 +991,8 @@
    "ref": "flyteorg/flyte#7825"
   },
   {
-   "text": "review Flyte 的 run 儲存設定時，指出 checkpoint 路徑必須從 raw output path 算，否則會找不到上一次的 checkpoint。",
-   "ref": "flyteorg/flyte#8026"
+   "text": "正在讓 Flyte 的 ListRuns 可以選擇回傳符合條件的總數，不必翻完每一頁才算得出來。",
+   "ref": "flyteorg/flyte#8649"
   }
  ],
  "rayo5o": [
@@ -1003,6 +1017,10 @@
   {
    "text": "把 YuniKorn 的 victim sorting 測試重構成 table-driven 的寫法。",
    "ref": "apache/yunikorn-core#1241"
+  },
+  {
+   "text": "正在移除 YuniKorn admission controller 的 namespace label 過濾，讓它處理的 pod 都會有 application ID。",
+   "ref": "apache/yunikorn-k8shim#1186"
   }
  ],
  "rich7420": [
@@ -1019,6 +1037,20 @@
    "ref": "apache/ozone#12216"
   }
  ],
+ "ricky-chaoju": [
+  {
+   "text": "讓 vLLM 跑 Llama 4 時，把圖片的 normalize 從 API server 的 CPU 移到 GPU 上做。",
+   "ref": "vllm-project/vllm#73302"
+  },
+  {
+   "text": "讓 vLLM 在 GPU 上做 normalize 時直接拒絕非 uint8 的圖片，避免模型看到錯的內容卻沒有報錯。",
+   "ref": "vllm-project/vllm#75564"
+  },
+  {
+   "text": "正在讓 vLLM 的 Llama 4、InternVL 等模型依整個 tile 規劃 encoder 的 CUDA graph，減少多餘的編碼。",
+   "ref": "vllm-project/vllm#78202"
+  }
+ ],
  "rjgoyln": [
   {
    "text": "review YuniKorn 的 revive 流程時，看出在 partition lock 之下 IsReviving 檢查根本看不到 Reviving 狀態。",
@@ -1029,8 +1061,8 @@
    "ref": "apache/ozone#12298"
   },
   {
-   "text": "在 Ozone 修復舊 volume quota 時，確保不會弄丟還沒 flush 的 volume 變更。",
-   "ref": "apache/ozone#11846"
+   "text": "修好 Ozone disk balancer 搬移中斷後，重新啟動可能誤刪或弄壞原本那份 replica 的問題。",
+   "ref": "apache/ozone#12425"
   }
  ],
  "Russole": [
@@ -1057,8 +1089,8 @@
    "ref": "apache/datafusion-comet#7778"
   },
   {
-   "text": "正在讓 Comet 把 decimal 條件下推到原生的 Iceberg scan。",
-   "ref": "apache/datafusion-comet#7443"
+   "text": "正在讓 Comet 的字串運算在輸出過大時，先回報可以處理的錯誤，而不是直接配置過大的記憶體。",
+   "ref": "apache/datafusion-comet#7746"
   }
  ],
  "shuan1026": [
@@ -1079,6 +1111,10 @@
   {
    "text": "正在讓 Ozone 的 CI 自動檢查 binary 的 LICENSE.txt 和實際打包的 JAR 是否一致。",
    "ref": "apache/ozone#12433"
+  },
+  {
+   "text": "正在讓 Ozone S3 複製物件時，正確處理來源路徑裡的 versionId。",
+   "ref": "apache/ozone#12448"
   }
  ],
  "SZL741023": [
