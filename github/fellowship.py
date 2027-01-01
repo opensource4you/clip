@@ -5,8 +5,9 @@
 
 Everything comes from the public nomination files in opensource4you/readme, fellowship/<track>/<github-id>.md:
 the date, who nominated, and the suggested level. Whether and when TAIONE paid is not recorded there, so the
-page only speaks of nominations. A nomination counts for MONTHS months from the month it is dated, at BASE
-a month. Level 3 萬 and a later 加發 1 萬 are the same thing, written two ways: that month gets the extra.
+page only speaks of nominations. A nomination counts for MONTHS months at BASE a month, starting the month after
+it is dated (one dated in October covers November to January). Level 3 萬 and a later 加發 1 萬 are the same
+thing, written two ways: the month after that nomination gets the extra.
 """
 import argparse
 import glob
@@ -20,7 +21,7 @@ from community_prs import HERE, dispatch_target, esc, refresh_link, shell, taipe
 MONTHS = 3
 BASE = 2       # 萬 a month
 REPO = "https://github.com/opensource4you/readme"
-DESC = f"TAIONE「AI 開源新勢力」計畫的 fellow，依 track 分組。資料來自公開的提名紀錄，從提名那個月起算 {MONTHS} 個月。"
+DESC = f"TAIONE「AI 開源新勢力」計畫的 fellow，依 track 分組。資料來自公開的提名紀錄，從提名的下個月起算 {MONTHS} 個月。"
 
 # open at the newest months, and say so only when there is something to scroll to
 SCROLL = """
@@ -38,6 +39,11 @@ def number(ym):
 
 def ym(m):
     return f"{m // 12}-{m % 12 + 1:02d}"
+
+
+def first(nomination):
+    """the first month a nomination pays for: the one after its date"""
+    return number(nomination["date"]) + 1
 
 
 def label(m, year=True):
@@ -71,11 +77,11 @@ def load(root):
         amounts = {}      # {month: 萬}
         for n in noms:
             for i in range(MONTHS if "level" in n else 0):
-                amounts[number(n["date"]) + i] = min(n["level"], BASE)
+                amounts[first(n) + i] = min(n["level"], BASE)
         for n in noms:    # after every base amount is in place
             extra = n["extra"] if "extra" in n else n["level"] - BASE
             if extra > 0:
-                amounts[number(n["date"])] = amounts.get(number(n["date"]), 0) + extra
+                amounts[first(n)] = amounts.get(first(n), 0) + extra
         if not amounts:
             print(f"::warning::{track}/{login}.md: no nomination with a date and a level", file=sys.stderr)
             continue
@@ -96,7 +102,7 @@ def spans(months):
 
 def raised(f, m):
     """title="" text for a month above BASE: when it was nominated and by whom"""
-    return "、".join(f"{n['date']} {n['by']} 提名" for n in f["nominations"] if number(n["date"]) == m)
+    return "、".join(f"{n['date']} {n['by']} 提名" for n in f["nominations"] if first(n) == m)
 
 
 def money(f, m):
@@ -144,7 +150,7 @@ def render(fellows, nav, out_name, dispatch, now_dt):
         css = f.read()
     with open(os.path.join(HERE, "web", "pages", "60-fresh.js"), encoding="utf-8") as f:
         fresh = f.read()
-    head = f'''<ul class="notes"><li>格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那個月多 1 萬。<a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 每月 20 號發。</li>
+    head = f'''<ul class="notes"><li>從提名的下個月開始，<a href="https://taione.org/#/gosf/about" target="_blank" rel="noopener">TAIONE</a> 每月 20 號發。格子裡是提名時建議的金額：每月 {BASE} 萬，貢獻特別突出的那次多 1 萬。</li>
 <li>名單有錯或漏掉，請到 <a href="{REPO}/tree/main/fellowship" target="_blank" rel="noopener">readme 的 fellowship 目錄</a>改，merge 後這頁會跟著更新。</li>
 <li>想知道怎麼加入，看 <a href="{REPO}#fellowshipai-開源新勢力" target="_blank" rel="noopener">計畫說明</a>。</li></ul></div><style>{css}</style>'''
     return shell("Fellowship", DESC, nav, out_name, head, "".join(body), fresh + SCROLL, now_dt, refresh_link(dispatch), "fellowship.json", {"mode": "open"})
