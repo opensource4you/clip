@@ -28,8 +28,9 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
 | comet-ci    | `comet-ci-128-gcp` | `n2-standard-128`（Intel），128 核 / 512 GB | 1 |
+| long-run    | `long-run-gcp`    | `c2-standard-30`（Intel），30 核 / 120 GB | 3 |
 
-配額是 N2D 200 核、C2D 100 核、N2 200 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核，不會互相搶。
+配額是 N2D 200 核、C2D 100 核、N2 200 核、C2 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核、C2 用 90 核，不會互相搶。
 Comet 刻意用 N2，跟 Kafka 分開算配額；審查 PR 的測試機也用 N2（每台 16 核），comet-ci 兩種機器同時在跑時會開不起來。
 
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
@@ -50,6 +51,20 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 
 從排隊到開始跑大約 4 分鐘（開 VM、下載 runner）。`runs-on` 寫的是 scale set 的名字，不是 label，
 所以不能寫成 `[self-hosted, linux, ...]`。
+
+## long-run
+
+[long-run](https://github.com/opensource4you/clip/actions/workflows/long-run.yml) 給沒有自己 workflow 的測試用：壓力測試、效能比較，不限哪個專案。
+常跑、需要特別處理的還是用自己的 workflow（kafka-junit、kafka-e2e、comet-ci）。
+
+1. 把 script 放進 repo 的一個分支。編譯、安裝 JDK、參數都寫在裡面，結果寫到 `$RESULTS_DIR`，
+   可以照 [`example.sh`](scripts/long-run/example.sh) 寫，細節在 [`run.sh`](scripts/long-run/run.sh) 的開頭。
+2. 先選 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 `gcp-30c-120g` 正式跑。
+3. 跑到一半的進度在 check run「long-run #編號」，每 5 分鐘更新一次。要查別的，在同一個 repo 推 `clip-ask` 分支。
+
+script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機。
+`gcp-30c-120g` 是專用的，C2 沒有其他 workflow 在用，跑滿 12 小時估計約 US$22。C2 只有一種 CPU，不同次的效能數字才好比較。
+repo 要是公開的，log 和結果任何人都看得到，不能公開的東西不要在這裡跑。
 
 ## 安全設定（clip 是 public repo，務必先做）
 
