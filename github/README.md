@@ -96,6 +96,8 @@ PR 那幾頁左下角的「你知道嗎？」小字卡，句子來自這個檔�
 
 ### 常用指令
 
+先用 `gh auth login` 登入一次就好，不用自己設 `GITHUB_TOKEN`。
+
 ```bash
 python3 gh_activity.py --config people_all.json --cache-pull --cache-push   # 拉、跑、推
 python3 gh_activity.py --backfill                                           # 舊 PR 補作者、標題、大小，跑一次就好

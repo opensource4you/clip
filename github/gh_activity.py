@@ -9,7 +9,8 @@ commit 清單按月存，結束超過 90 天的月份直接用快取，之後重
 stderr 會印每個階段的秒數、請求數、304 命中數和等待額度的時間，方便看時間花在哪。
 
 用法：
-  export GITHUB_TOKEN=ghp_xxx
+  gh auth login                                                            # 做過一次就好，之後都用 gh 的登入身分，不用自己管 token
+                                                                           # （有設環境變數 GITHUB_TOKEN 的話優先用它）
   python gh_activity.py --repo apache/kafka --user chia7712              # 單人單 repo，預設看過去 60 天
   python gh_activity.py --config people.json [--detail]                  # 多人多 repo，預設只印總表
   python gh_activity.py --config https://gist.githubusercontent.com/.../raw/people.json
@@ -85,7 +86,7 @@ import community_sources as sources
 
 API = "https://api.github.com"
 GRAPHQL = "https://api.github.com/graphql"
-TOKEN = os.environ.get("GITHUB_TOKEN")
+TOKEN = os.environ.get("GITHUB_TOKEN")      # 沒設就在開跑時跟 gh 要，見 gh_token
 SEARCHES_PER_REQUEST = 5    # 一個 GraphQL 請求裡用 alias 塞幾個搜尋（每個搜尋一頁 100 筆約 1 點）。
                             # GitHub 是逐個處理，塞越多單一請求越慢，所以塞少一點、多個請求同時送
 SEARCH_WORKERS = 10         # 同時送幾個 GraphQL 搜尋請求。一百多人 × 3 種關係約幾十個搜尋、十個左右的請求，10 個 worker 大致一輪跑完
@@ -239,7 +240,7 @@ def _cache_path(url):
 
 # ---- 快取的遠端備份：打包成一個 tar.zst，放在某個 GitHub repo 的 Release 附件 -----------------
 # 用 gh CLI 而不是自己打 API：下載附件要跟著轉址到儲存服務、上傳走另一個 host，gh 都處理好了，
-# 而且 gh 有自己的登入身分，不必讓抓資料用的唯讀 GITHUB_TOKEN 多開寫入權限。
+# 而且 gh 有自己的登入身分，另外設唯讀的 GITHUB_TOKEN 抓資料時，也不必替它多開寫入權限。
 CACHE_REPO = "opensource4you/clip"          # 預設放快取備份的 repo，可用 --cache-repo 或 GH_ACTIVITY_CACHE_REPO 改
 CACHE_TAG = "cache"                         # Release 的 tag，只是放附件的容器，和程式版本無關
 CACHE_ASSET = "gh_activity_cache.tar.zst"
@@ -257,6 +258,14 @@ def _gh(*args):
     if not shutil.which("gh"):
         sys.exit("--cache-pull / --cache-push 需要 GitHub CLI（gh）：https://cli.github.com/")
     return subprocess.run(["gh", *args], capture_output=True, text=True)
+
+
+def gh_token():
+    """gh 目前登入身分的 token，沒裝 gh 或沒登入回傳 None。只放在記憶體裡，不寫進快取也不印出來。"""
+    if not shutil.which("gh"):
+        return None
+    r = _gh("auth", "token", "--hostname", "github.com")
+    return r.stdout.strip() or None if not r.returncode else None
 
 
 def _gh_error(r):
@@ -2157,7 +2166,7 @@ def best_review(m):
 
 
 def main():
-    global _cache_enabled, CACHE_DIR
+    global _cache_enabled, CACHE_DIR, TOKEN
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help="JSON 設定檔的路徑或 http(s) 網址，多個人 × 多個 repo")
     ap.add_argument("--repo", help="單人模式：owner/repo 或 https://github.com/owner/repo")
@@ -2204,8 +2213,9 @@ def main():
                 cache_push(cache_repo)
             return
 
+    TOKEN = TOKEN or gh_token()
     if not TOKEN:
-        sys.exit("未設定 GITHUB_TOKEN，每小時只有 60 次額度，跑不完。請 export GITHUB_TOKEN=... 後再執行。")
+        sys.exit("還沒登入 GitHub，每小時只有 60 次額度，跑不完。請先執行一次 gh auth login（或 export GITHUB_TOKEN=...）。")
     if a.backfill:
         if not _cache_enabled:
             sys.exit("--backfill 不能和 --no-cache 一起用")

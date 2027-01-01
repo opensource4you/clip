@@ -112,8 +112,8 @@ VM 是乾淨的 Ubuntu 26.04 cloud image（根目錄是 ext4），除了 comet-c
 
 費用用每小時 US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
-現在是 38 組、同時跑 14 組，用上面每組的時間模擬，總時間差不多，還沒在 GCP 實測。
-最久的一組是 iceberg-extensions（約 70 分鐘），其他組都比它早跑完，再加核心也不會快多少。
+上面三次最久的一組都是 iceberg-extensions（在 64 核約 70 分鐘），其他組都比它早跑完，所以再加核心也不會快多少。
+之後改成 38 組、同時跑 14 組，iceberg-extensions 用 Iceberg 的 `testParallelism` 開兩個 JVM 同時跑。用上面每組的時間模擬，總時間大約 1 小時 5 分鐘，還沒在 GCP 實測。
 用自己的映像檔時，準備的 9 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
 
 ### 映像檔
