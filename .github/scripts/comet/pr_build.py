@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""從 Comet 的 pr_build_linux.yml 讀出 Rust、Comet 自己的測試、TPC 和各種檢查怎麼跑，這樣它加測試或改參數時 clip 不用跟著改。
+"""從 Comet 的 workflow 讀出 Rust、Comet 自己的測試、PyArrow UDF、TPC 和各種檢查怎麼跑，這樣它加測試或改參數時 clip 不用跟著改。
+
+讀的是 pr_build_linux.yml，加上 QUEUE 裡那幾個官方在合併前才跑的。
 
 用法（在 comet 目錄裡跑）:
-  pr_build.py list          每行一組和它的種類 (rust、comet、tpc、checks)，用 tab 分開
+  pr_build.py list          每行一組和它的種類 (rust、comet、pyarrow、tpc、checks)，用 tab 分開
   pr_build.py script <組>   印出這組的 bash script，內容是官方 workflow 的 run 步驟，不含快取和上傳
   pr_build.py maven-opts    印出 PR 上用的 Maven 參數
   pr_build.py mirror        印出改用 Maven Central 鏡像站的 bash script，環境變數寫到 GITHUB_ENV。分支沒有這個設定時不印
@@ -11,6 +13,7 @@
 """
 import itertools
 import json
+import os
 import pathlib
 import re
 import shlex
@@ -20,6 +23,8 @@ import sys
 import yaml
 
 WORKFLOW = ".github/workflows/pr_build_linux.yml"
+# 官方在合併前才跑的 workflow，這裡先跑：{檔名: 種類}。分支太舊沒有的就跳過
+QUEUE = {"pyarrow_udf_test.yml": "pyarrow", "delta_build_gate.yml": "checks", "pr_benchmark_check.yml": "checks"}
 MIRROR = ".github/actions/maven-central-mirror/action.yaml"
 
 
@@ -45,7 +50,7 @@ def emit(steps, env):
     """跟 GitHub 一樣：每個步驟一個 bash -e -o pipefail，步驟之間用 GITHUB_ENV 傳環境變數，失敗就停。"""
     print('set -euo pipefail\nexport GITHUB_ENV=$(mktemp) GITHUB_OUTPUT=$(mktemp) GITHUB_WORKSPACE=$PWD')
     for name, value in env.items():
-        print(f"export {name}={shlex.quote(str(value))}")
+        print(f"unset {name}" if value is None else f"export {name}={shlex.quote(str(value))}")
     for name, script, step_env in steps:
         prefix = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in step_env.items())
         print(f"\necho {shlex.quote('##[step] ' + name)}")
@@ -57,19 +62,27 @@ def slug(value):
     return re.sub(r"[^a-z0-9.]+", "-", str(value).lower()).strip("-")
 
 
-def other_jobs(jobs):
+def text(value):
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def other_jobs(jobs, queue_kind=None):
     """Rust 和 Comet 測試以外的 job，例如格式檢查、TPC-H：{組: (種類, job, 要代入的值)}。
 
-    種類是 tpc（要用編譯好的 native library）或 checks（只要原始碼）。官方加新的 job 時會自己出現在這裡。
+    種類是 tpc（要用編譯好的 native library）或 checks（只要原始碼），QUEUE 裡的另外指定。官方加新的 job 時會自己出現在這裡。
     """
     found = {}
     for key, job in jobs.items():
         if key in ("build-native", "linux-test", "linux-test-rust"):
             continue
         needs = job.get("needs", [])
-        kind = "tpc" if "build-native" in ([needs] if isinstance(needs, str) else needs) else "checks"
+        kind = queue_kind or ("tpc" if "build-native" in ([needs] if isinstance(needs, str) else needs) else "checks")
         name = key.removeprefix("verify-benchmark-results-")
         matrix = job.get("strategy", {}).get("matrix", {})
+        if set(matrix) == {"include"}:
+            for row in matrix["include"]:
+                found[f"{name}-{slug(row['name'])}"] = (kind, job, {f"matrix.{k}": text(v) for k, v in row.items()})
+            continue
         for picked in itertools.product(*matrix.values()):
             values = {"inputs.profiles": "pr"}
             parts = [name]
@@ -90,25 +103,38 @@ SKIP = ("actions/cache", "actions/setup-node@", "coursier/setup-action@",
         "./.github/actions/setup-builder", "./.github/actions/download-artifact-retry")
 
 
-def applies(condition):
+def applies(condition, values):
     condition = str(condition).removeprefix("${{").removesuffix("}}").strip()
     if condition.startswith(SAVE_CACHE):
         return False
+    if values.get(condition) in ("true", "false"):
+        return values[condition] == "true"
     if condition and not all(TRUE.fullmatch(t.strip()) for t in condition.split("&&")):
         sys.exit(f"看不懂的條件，要更新 clip 的 pr_build.py: {condition}")
     return True
 
 
+def local(script):
+    """官方每個 job 各用一台機器，路徑寫死也不會撞到，這裡要換成這一組自己的。
+
+    Python 用容器裡的版本，官方是 3.11。pytest 加上 JUnit 報告，summary 才列得出失敗的測試。
+    """
+    numbers = itertools.count(1)
+    script = script.replace("/tmp/venv", f"{os.environ.get('CLIP_TMP', '/tmp')}/venv")
+    script = script.replace("python3.11", f"python3.{sys.version_info.minor}")
+    return re.sub(r"-m pytest\b", lambda m: f"{m[0]} --junitxml=target/surefire-reports/TEST-pytest-{next(numbers)}.xml", script)
+
+
 def emit_job(job, values):
-    applies(job.get("if", ""))
+    applies(job.get("if", ""), values)
     env = {**job.get("container", {}).get("env", {}), **job.get("env", {})} if isinstance(job.get("container"), dict) else dict(job.get("env", {}))
     steps = []
     for s in job["steps"]:
         name, uses, given = s.get("name", s.get("uses")), s.get("uses", ""), s.get("with", {})
-        if not applies(s.get("if", "")):
+        if not applies(s.get("if", ""), values):
             continue
         if "run" in s:
-            steps.append((name, fill(s["run"], values), {k: fill(str(v), values) for k, v in s.get("env", {}).items()}))
+            steps.append((name, local(fill(s["run"], values)), {k: local(fill(str(v), values)) for k, v in s.get("env", {}).items()}))
         elif uses.startswith("actions/checkout@"):
             if "repository" in given:
                 url, path = f"https://github.com/{given['repository']}", given["path"]
@@ -129,6 +155,15 @@ def main(args):
         return
     jobs = load(WORKFLOW)["jobs"]
     job, others = jobs["linux-test"], other_jobs(jobs)
+    for name, kind in QUEUE.items():
+        path = pathlib.Path(WORKFLOW).with_name(name)
+        if not path.exists():
+            continue
+        workflow = load(path)
+        for group, (_, queue_job, values) in other_jobs(workflow["jobs"], kind).items():
+            # 沒有寫 RUSTFLAGS 的就是用預設值，不要沿用 run_tests.sh 的
+            env = {"RUSTFLAGS": None, **workflow.get("env", {}), **queue_job.get("env", {})}
+            others[group] = (kind, {**queue_job, "env": env}, values)
     suites = {f"comet-{s['name']}": s for s in job["strategy"]["matrix"]["suite"]}
     if args == ["list"]:
         print("\n".join(["rust\trust", *(f"{g}\tcomet" for g in suites), *(f"{g}\t{kind}" for g, (kind, _, _) in others.items())]))

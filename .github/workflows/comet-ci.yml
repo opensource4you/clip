@@ -20,7 +20,7 @@ on:
       suite:
         description: 要跑哪一塊（all 是全部，comet 是 Comet 自己的測試，checks 是格式檢查）
         type: choice
-        options: [all, rust, comet, spark, iceberg, tpc, checks]
+        options: [all, rust, comet, spark, iceberg, pyarrow, tpc, checks]
         default: all
 
 permissions:
