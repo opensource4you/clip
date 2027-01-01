@@ -121,8 +121,8 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 | `suite` | 跑什麼 |
 |---------|--------|
 | `all`（預設） | 官方在 PR 上和合併前跑的，38 組 |
-| `nightly` | 官方每天才跑的，60 組：Spark 3.5、4.0、4.2 的 Spark SQL 和 Comet 測試、Iceberg 1.9 和 1.10、Delta |
-| `full` | 上面兩個都跑，98 組 |
+| `nightly` | 官方每天才跑的，62 組：Spark 3.5、4.0、4.2 的 Spark SQL 和 Comet 測試、Iceberg 1.9 和 1.10、Delta、Miri |
+| `full` | 上面兩個都跑，100 組 |
 | `rust`、`comet`、`spark`、`iceberg`、`pyarrow`、`tpc`、`checks` | `all` 裡的其中一種。`comet` 是 Comet 自己的測試，`pyarrow` 是 PyArrow UDF，`checks` 是格式和編譯檢查 |
 
 只想跑其中幾組時填 `groups`，例如 `sql_core-1,comet-exec-spark4.0_2.13`，填了就不看 `suite`。有哪些組見 [`comet/README.md`](../comet/README.md)。
@@ -132,10 +132,10 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 - 測的是分支本身，不會先合併 main，跟 fork 的 CI 一樣。分支太舊、沒有 `dev/local-ci.sh` 時要先同步 main。
 - 還在跑的時候看 run 頁面左邊的「進度 #編號」：跑完幾組、失敗哪幾組、哪些還在跑，有變就更新。
 - 跑完後結果頁列出每組的時間和失敗的測試，也有在自己電腦重跑的指令。完整 log 和測試報告在 artifact `comet-ci-results`。
-- 不包含 macOS、CodeQL 和 Miri，也不包含 Delta 的 S3 測試（要在容器裡再開容器）。
+- 不包含 macOS 和 CodeQL，也不包含 Delta 的 S3 測試（要在容器裡再開容器）。官方手動才跑的 Spark SQL Writer 測試也沒有，因為它現在沒測到 Comet 的 writer（[#6749](https://github.com/apache/datafusion-comet/issues/6749)），同樣的測試 `sql_core` 也有跑。
 - PyArrow UDF 在容器裡用的是 Python 3.12，官方是 3.11。
 - 同樣的測試也能在自己電腦上跑，用的是同一個容器，見 [`comet/test-comet.sh`](../comet/README.md)。
-- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml`、`pyarrow_udf_test.yml`、`delta_build_gate.yml`、`pr_benchmark_check.yml` 和 `delta_contrib_test.yml` 的步驟跑，
+- Spark SQL 和 Iceberg 照 Comet 的 [`dev/local-ci.sh`](https://github.com/apache/datafusion-comet/blob/main/dev/local-ci.sh) 跑，其他的照官方 `pr_build_linux.yml`、`pyarrow_udf_test.yml`、`delta_build_gate.yml`、`pr_benchmark_check.yml`、`delta_contrib_test.yml` 和 `miri.yml` 的步驟跑，
   版本、分組和參數都從要測的那個分支讀。
   編譯一次，每組測試各用一份原始碼同時跑，見 [`run_tests.sh`](scripts/comet/run_tests.sh)。
 
@@ -148,7 +148,7 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 | [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53038128685)（2027-01-01） | 1 小時 35 分鐘 | 25 分鐘 | 67 分鐘 | 35% | 5% | 0% | 107 GB | 68 GB | 約 US$5.7 |
 | [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
-`full` 的 98 組在 [N2 128 核、同時跑 44 組](https://github.com/opensource4you/clip/actions/runs/53156022981)（2027-01-01）：
+`full` 當時的 98 組在 [N2 128 核、同時跑 44 組](https://github.com/opensource4you/clip/actions/runs/53156022981)（2027-01-01）：
 1 小時 48 分鐘，準備 21 分鐘、測試 85 分鐘，CPU 平均 49%，記憶體最高 412 GB，磁碟最高 168 GB，約 US$13。
 過 87 組。失敗的 11 組有 1 組是 Comet 的問題（[#8012](https://github.com/apache/datafusion-comet/issues/8012)），
 其他是太多組擠在同一台：sbt 用完 inotify 的上限、兩組寫到同一個 `/tmp` 目錄、兩組的 HDFS 搶同一個 port。之後都改了：調高上限、每組有自己的 `/tmp`、HDFS 用隨機的 port。

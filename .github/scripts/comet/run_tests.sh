@@ -13,7 +13,7 @@
 #   tpc        TPC-H 和 TPC-DS 的查詢結果對不對
 #   checks     格式檢查，和其他只編譯就好的檢查
 #   或是一組的名字: comet-scans、catalyst、sql_core-1、iceberg-shard-1、tpch、lint ...
-#   nightly    官方每天才跑的：其他 Spark 版本的 Spark SQL 和 Comet 測試、其他版本的 Iceberg、Delta。
+#   nightly    官方每天才跑的：其他 Spark 版本的 Spark SQL 和 Comet 測試、其他版本的 Iceberg、Delta、Miri。
 #              all 不包含這些
 #   full       all 加上 nightly
 #   list       印出有哪些組就結束
@@ -119,7 +119,7 @@ for want in "$@"; do
 done
 [ ${#groups[@]} -gt 0 ] || { echo "::error::這個分支沒有「$*」的測試，可能太舊，要先跟 main 同步"; exit 1; }
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2027-01-01 全部一起跑 (128 核) 的實測，不在裡面的 (新加的組) 放最後
-slow_first=(sql_core-1 sql_core-4 sql_core-3 sql_core-2 comet-expressions sql_hive-1 sql_hive-3 comet-exec iceberg-extensions
+slow_first=(miri-hash-kernels sql_core-1 sql_core-4 sql_core-3 sql_core-2 comet-expressions sql_hive-1 sql_hive-3 comet-exec iceberg-extensions
     sql_hive-4 comet-scans tpcds iceberg-shard-1 iceberg-shard-2 rust iceberg-shard-3 comet-shuffle iceberg-shard-4
     delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 pyarrow-udf-spark-4.0 sql_hive-2 tpch delta-build-gate catalyst)
 sorted=()
