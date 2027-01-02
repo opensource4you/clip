@@ -177,10 +177,11 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 | [N2 64 核](https://github.com/opensource4you/clip/actions/runs/53038128685)（2027-01-01） | 1 小時 35 分鐘 | 25 分鐘 | 67 分鐘 | 35% | 5% | 0% | 107 GB | 68 GB | 約 US$5.7 |
 | [N2 32 核](https://github.com/opensource4you/clip/actions/runs/52971224408)（2026-12-31） | 2 小時 38 分鐘 | 35 分鐘 | 121 分鐘 | 61% | 16% | 0% | 95 GB | 65 GB | 約 US$4.7 |
 
-`full` 當時的 98 組在 [N2 128 核、同時跑 44 組](https://github.com/opensource4you/clip/actions/runs/53156022981)（2027-01-01）：
-1 小時 48 分鐘，準備 21 分鐘、測試 85 分鐘，CPU 平均 49%，記憶體最高 412 GB，磁碟最高 168 GB，約 US$13。
-過 87 組。失敗的 11 組有 1 組是 Comet 的問題（[#8012](https://github.com/apache/datafusion-comet/issues/8012)），
-其他是太多組擠在同一台：sbt 用完 inotify 的上限、兩組寫到同一個 `/tmp` 目錄、兩組的 HDFS 搶同一個 port。之後都改了：調高上限、每組有自己的 `/tmp`、HDFS 用隨機的 port。
+`full` 的 100 組在 [N2 128 核、同時跑 44 組](https://github.com/opensource4you/clip/actions/runs/53218498259)（2027-01-02）：
+1 小時 43 分鐘，準備 12 分鐘、測試 89 分鐘，CPU 平均 56%，記憶體最高 415 GB，磁碟最高 186 GB，約 US$12。
+過 96 組。失敗的 4 組：1 組是 Comet 的問題（[#8012](https://github.com/apache/datafusion-comet/issues/8012)），
+1 組是 Iceberg 有時間限制的測試，機器忙時偶爾會超過，2 組是 Gradle 的 daemon 留給下一組用，之後改成每組自己開一個。
+同一台機器再快也差不多要 1 小時半：最久的一組就要 89 分鐘，記憶體也不夠再多跑幾組。
 
 費用用每小時 US$7.2、US$3.6 和 US$1.8 估算，不是帳單。32 核和 64 核之間 comet-ci 也改過：Comet 只編譯一次、不用等 Spark 和 Iceberg 的組先跑、久的組先跑，
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
