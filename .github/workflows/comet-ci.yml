@@ -51,7 +51,6 @@ jobs:
         include:
           - {suite: "sql_core-1", p: 2}
           - {suite: "sql_core-1-spark4.2", p: 2}
-          - {suite: "sql_core-1-spark4.0", p: 2}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}

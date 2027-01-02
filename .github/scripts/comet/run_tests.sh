@@ -224,6 +224,7 @@ if [ "$(grep -A1 '^ *ok "prepare took ' "$prepare_sh" | grep -c '; exit 0$')" -n
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
+sed -i '/^    apply_diff "$dest" "$REPO\/dev\/diffs\/$FULL.diff"$/a\    sed -i "s/^sbt.version=1[.]1[0-2][.].*/sbt.version=1.13.2/" "$dest/project/build.properties"; cat "$dest/project/build.properties"' "$prepare_sh"; grep -c 'sbt.version=1.13.2' "$prepare_sh"
 maven_opts=$(cd "$comet" && python3 "$here/pr_build.py" maven-opts) || exit 1
 sed -i "/^\[ \$# -ge 1 \] || usage/i\\
 if [ \"\${1:-}\" = comet ]; then\\
