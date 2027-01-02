@@ -89,6 +89,8 @@ jobs:
           systemctl list-timers --all --no-pager 'apt-daily*' || true
           ls -l --time-style=long-iso /var/lib/systemd/timers/ 2>/dev/null || true
           echo "::endgroup::"
+          # GCP 的機器開機時就排好自動關機 (garm/gcp-poweroff.sh)，印出來確認有排到
+          [[ "$MACHINE" != gcp-* ]] || sudo shutdown --show || echo "::warning::這台機器沒有排自動關機"
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip
 

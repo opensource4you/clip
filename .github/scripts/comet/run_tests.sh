@@ -237,7 +237,7 @@ if ! grep -q '^  install_comet .*; exit 0$' "$prepare_sh" || ! grep -q '^install
 fi
 # 其他版本的 sbt 從哪裡拿 Comet，見 reuse_comet.sh
 # shellcheck disable=SC2016  # 寫進複製的那份，執行時才展開
-sed -i 's/-Dsbt\.log\.noformat=true/& ${CLIP_REPO:+-Dmaven.repo.local=$CLIP_REPO}/' "$prepare_sh"
+sed -i 's/-Dsbt\.log\.noformat=true/& ${CLIP_REPO:+-Dmaven.repo.local=$CLIP_REPO} -Dxsbt.api.debug=true -Dxsbt.inc.debug=true/' "$prepare_sh"
 if [ "$(grep -c 'noformat=true .{CLIP_REPO' "$prepare_sh")" -ne 2 ]; then
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1

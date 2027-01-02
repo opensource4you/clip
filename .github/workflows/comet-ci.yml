@@ -49,7 +49,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {suite: "iceberg-shard-4-1.9,iceberg-runtime-1.9,iceberg-runtime-1.10", p: 2}
+          - {suite: "sql_core-1", p: 2}
+          - {suite: "sql_core-1-spark4.2", p: 2}
+          - {suite: "sql_core-1-spark4.0", p: 2}
     env:
       ACCOUNT: ${{ inputs.account }}
       BRANCH: ${{ inputs.branch }}
@@ -119,8 +121,22 @@ jobs:
           sudo sysctl -w fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=1048576
           work=/opt/comet-ci/work; sudo test -d "$work" || work="$PWD/work"
           echo "工作目錄: $work"
-          sudo COMET_CI_USAGE=1 COMET_CI_PRIVATE_TMP=1 COMET_CI_TIMEOUT=110 bash clip/comet/test-comet.sh -t "$SUITE" -p "$PARALLEL" \
-            -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet"
+          spark() { ls -d "$work"/base/apache-spark-*; }
+          jars() { sudo find "$work/home/.m2" "$work/m2" "$work/versions/repo" -name 'comet-spark-spark*.jar' ! -name '*sources*' -exec sha256sum {} + 2>/dev/null | cut -c1-16,65-; }
+          for i in 1 2 3; do
+            echo "::group::prepare $i"; date
+            sudo COMET_CI_USAGE=0 bash clip/comet/test-comet.sh --prepare -t "$SUITE" -p 2 \
+              -m "$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 - 1536 ))m" -l "$PWD/logs" -w "$work" "$PWD/comet" || exit 1
+            echo "::endgroup::"
+            echo "ZZ$i jars"; jars
+            for p in sql/core sql/hive; do for c in compile test; do
+              f="$(spark)/$p/target/streams/$c/compileIncremental/_global/streams/out"
+              sudo test -f "$f" || { echo "ZZ$i no $f"; continue; }
+              echo "ZZ$i $p $c $(sudo wc -lc < "$f")"
+              sudo cut -c1-600 "$f" | grep -vE 'Attempting to call|^\[debug\] *(-|/|\t)|classpath' | grep -nE 'nvalidat|hang|ecompil|nitial|ompiling|API|api|Diff|diff|ause|ew cycle|ycle|hash|racti|ncluding|ncremental|emoved|odified|temp' | head -n 250 | sed "s/^/ZZ$i /"
+            done; done
+          done
+          sudo mkdir -p logs/x; echo done | sudo tee logs/x/status.tsv
 
       - name: Summary
         if: always()
