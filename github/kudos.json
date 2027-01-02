@@ -43,16 +43,16 @@
  ],
  "aaron-y-chen": [
   {
-   "text": "把 Airflow 的 Kerberos worker sidecar 改成以 Kubernetes 原生 sidecar 方式執行。",
-   "ref": "apache/airflow#72555"
-  },
-  {
    "text": "讓 Airflow 的 Go task 能讀到 Dag run 的設定與 metadata。",
    "ref": "apache/airflow#74674"
   },
   {
    "text": "讓 Airflow 的 backfill 權限檢查不再卡住 API server 的 event loop。",
    "ref": "apache/airflow#76493"
+  },
+  {
+   "text": "修好了 Airflow 的 Dag processor 收到 SIGTERM 時可能沒有正常收尾，害 callback 在下一個 processor 又跑一次的問題。",
+   "ref": "apache/airflow#78492"
   }
  ],
  "Acce1erator-1215": [
@@ -71,7 +71,7 @@
  ],
  "addmulchueh": [
   {
-   "text": "正在修正 Kafka Connect 中 Cast#parseFieldTypes 的錯誤處理。",
+   "text": "修好了 Kafka Connect 的 Cast 遇到「:」這類寫錯的設定時，丟出陣列越界而不是設定錯誤的問題。",
    "ref": "apache/kafka#24469"
   },
   {
@@ -347,10 +347,6 @@
  ],
  "dino2895": [
   {
-   "text": "把 Kafka 的 api-checker 接進 CI，讓 API 檢查每次都會自動執行。",
-   "ref": "apache/kafka#23012"
-  },
-  {
    "text": "把 Kafka BrokerTopicStats 的測試案例搬進 BrokerTopicMetricsTest，讓測試結構更整齊。",
    "ref": "apache/kafka#23330"
   },
@@ -375,16 +371,16 @@
  ],
  "Eason09053360": [
   {
-   "text": "review YuniKorn 的 quota preemption 時，重現出 parentPreemptableResource 為 nil 會讓 scheduler 崩潰的情況。",
-   "ref": "apache/yunikorn-core#1210"
-  },
-  {
    "text": "讓 kueuectl 建立 ClusterQueue 時，改用和 API server 相同的規則驗證 quota。",
    "ref": "kubernetes-sigs/kueue#16718"
   },
   {
    "text": "修好 YuniKorn 的 queue 名稱含大寫字母時，使用者和群組限制完全沒有生效的問題。",
    "ref": "apache/yunikorn-core#1265"
+  },
+  {
+   "text": "修好了 YuniKorn 的應用程式結束後，對應的 queue 紀錄沒有清掉、一直留在記憶體裡的問題。",
+   "ref": "apache/yunikorn-core#1239"
   }
  ],
  "Efutrrionpy": [
@@ -615,16 +611,16 @@
  ],
  "Jadiouo": [
   {
-   "text": "正在讓 Ray Data 的 split_at_indices 與 train_test_split 保留資料列的順序。",
-   "ref": "ray-project/ray#67739"
-  },
-  {
-   "text": "正在讓 Ray Data 在 zero_copy_batch=False 時，map_groups 和 list 欄位拿到的 batch 也能就地修改。",
-   "ref": "ray-project/ray#67743"
-  },
-  {
    "text": "review Ray Data 的 checkpoint 修正時，實測確認路徑有重複斜線會讓續跑把資料全部重寫一次，並提醒補上新格式的測試。",
    "ref": "ray-project/ray#68203"
+  },
+  {
+   "text": "review Ray Data 略過 Parquet row group 的改動時，實測查詢結果不變、讀取量變少，並點出 e2e 測試只比對資料列，抓不到剪枝退化。",
+   "ref": "ray-project/ray#67855"
+  },
+  {
+   "text": "review Ray Data 的 block 合併修正時，發現兩個新測試單獨執行會因為碰到 Ray 初始化而失敗。",
+   "ref": "ray-project/ray#67949"
   }
  ],
  "jason810496": [
@@ -1317,11 +1313,7 @@
  ],
  "yjaw": [
   {
-   "text": "把 YuniKorn k8shim 預設的 pause image 更新到 3.10.2。",
-   "ref": "apache/yunikorn-k8shim#1132"
-  },
-  {
-   "text": "同步更新 YuniKorn Helm 範例裡的 pause image。",
+   "text": "把 YuniKorn Helm 範例裡的 pause image 更新到 3.10.2，和 shim 的新預設一致。",
    "ref": "apache/yunikorn-release#251"
   }
  ]
