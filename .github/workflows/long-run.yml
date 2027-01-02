@@ -28,10 +28,10 @@ on:
       # gcp-30c-120g 是專用的機器，不跟其他 workflow 共用配額，最多 3 台，規格和費用見 .github/self-hosted-runner.md
       # github-4c-16g 是 GitHub 的免費機器，用來先試 script 會不會動，最多 5 小時，效能數字沒有參考價值
       machine:
-        description: 機器
+        description: 機器：免費的 github 只用來先試 script，最多 5 小時，數字不能當效能結果；正式跑選 gcp-30c-120g
         type: choice
-        options: [gcp-30c-120g, github-4c-16g]
-        default: gcp-30c-120g
+        options: [github-4c-16g, gcp-30c-120g]
+        default: github-4c-16g
 
 permissions:
   contents: read
