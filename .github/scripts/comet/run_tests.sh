@@ -119,7 +119,7 @@ for want in "$@"; do
 done
 [ ${#groups[@]} -gt 0 ] || { echo "::error::這個分支沒有「$*」的測試，可能太舊，要先跟 main 同步"; exit 1; }
 # 久的先開始，最後才不會只剩一兩組在跑。順序照 2027-01-01 全部一起跑 (128 核) 的實測，不在裡面的 (新加的組) 放最後
-slow_first=(sql_core-1 sql_core-4 sql_core-3 sql_core-2 comet-expressions sql_hive-1 sql_hive-3 comet-exec iceberg-extensions
+slow_first=(miri-hash-kernels sql_core-1 sql_core-4 sql_core-3 sql_core-2 comet-expressions sql_hive-1 sql_hive-3 comet-exec iceberg-extensions
     sql_hive-4 comet-scans tpcds iceberg-shard-1 iceberg-shard-2 rust iceberg-shard-3 comet-shuffle iceberg-shard-4
     delta pyarrow-udf-spark-4.1 pyarrow-udf-spark-4.2 pyarrow-udf-spark-4.0 sql_hive-2 tpch delta-build-gate catalyst)
 sorted=()
@@ -301,6 +301,8 @@ if [ "$parallel" -gt 1 ]; then
     if unshare -m bash -c 'mount --bind "$0" /tmp && setpriv --bounding-set=-sys_admin true' "$out" 2> /dev/null; then private_tmp=1
     else echo "不能讓每組有自己的 /tmp，同時跑的組可能互相影響"; fi
 fi
+# Gradle 的 daemon 會留給下一組用，但它還在上一組的 /tmp 和 CPU 裡，所以每組自己開一個，跑完就關
+[ "$parallel" -le 1 ] || export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
 # limited <組> <指令>...: 卡住的測試不要讓整台機器一直等它，超過時間就停掉
 limited() {
     local tmp="$work/tmp/$1"; shift

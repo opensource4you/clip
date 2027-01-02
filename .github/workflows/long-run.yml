@@ -7,11 +7,15 @@
 # 觸發：Actions -> long-run -> Run workflow（只有對 clip 有 write 權限的人能按）。
 
 name: long-run
-run-name: "long-run ${{ inputs.repo }}@${{ inputs.revision }} ${{ inputs.script }} (${{ inputs.machine }})"
+run-name: "${{ inputs.description }}（${{ inputs.machine }}）"
 
 on:
   workflow_dispatch:
     inputs:
+      # 變成這次執行的標題。repo、版本和 script 寫在結果頁最上面和 check run
+      description:
+        description: 說明：這次在測什麼，會變成標題（例如「比較開不開大頁」）
+        required: true
       repo:
         description: 帳號/repo，要是公開的，現在只有 kafka 能跑（例如 chia7712/kafka）
         required: true
@@ -44,6 +48,7 @@ jobs:
     # script 最多 11 小時，剩下的是準備、收尾和上傳。機器要在 12 小時內消失
     timeout-minutes: 710
     env:
+      DESCRIPTION: ${{ inputs.description }}
       REPO: ${{ inputs.repo }}
       REVISION: ${{ inputs.revision }}
       SCRIPT: ${{ inputs.script }}
@@ -54,11 +59,20 @@ jobs:
     steps:
       - name: Validate inputs
         run: |
+          [[ "$DESCRIPTION" =~ [^[:space:]] ]] || { echo "::error::說明不能空白"; exit 1; }
           shopt -s nocasematch   # runs-on 的 endsWith 不分大小寫
           [[ "$REPO" =~ ^[a-z0-9-]+/(kafka)$ ]] || { echo "::error::$REPO 不能跑。要填 帳號/repo，現在只有 kafka 能跑"; exit 1; }
           shopt -u nocasematch
           [[ "$REVISION" =~ ^[A-Za-z0-9._/][A-Za-z0-9._/-]*$ ]] || { echo "::error::bad revision"; exit 1; }
           [[ "$SCRIPT" =~ ^[A-Za-z0-9._][A-Za-z0-9._/-]*$ && "$SCRIPT" != *..* ]] || { echo "::error::script 要填 repo 裡的路徑"; exit 1; }
+          {
+            echo "## $DESCRIPTION"
+            echo
+            echo "- 程式：[$REPO@$REVISION](https://github.com/$REPO/tree/$REVISION)"
+            echo "- script：[$SCRIPT](https://github.com/$REPO/blob/$REVISION/$SCRIPT)"
+            echo "- 機器：$MACHINE"
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # 保險：GARM 沒把機器刪掉時，開機滿 12 小時自己關機
       - name: Power off after 12 hours
@@ -91,13 +105,14 @@ jobs:
         run: bash "$RUN" start "$SCRIPT"
 
       # 分成六段，每段最多 2 小時，中間各上傳一次，機器壞掉也不會什麼都沒有。script 結束後剩下的段會跳過
-      - name: Watch 1
+      - name: 執行中（0 到 2 小時）
         id: w1
         if: steps.start.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w1.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -107,13 +122,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 2
+      - name: 執行中（2 到 4 小時）
         id: w2
         if: steps.w1.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w2.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -123,13 +139,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 3
+      - name: 執行中（4 到 6 小時）
         id: w3
         if: steps.w2.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w3.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -139,13 +156,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 4
+      - name: 執行中（6 到 8 小時）
         id: w4
         if: steps.w3.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w4.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -155,13 +173,14 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 5
+      - name: 執行中（8 到 10 小時）
         id: w5
         if: steps.w4.outputs.running == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash "$RUN" watch 7200
-      - uses: actions/upload-artifact@v7
+      - name: 上傳中間結果
+        uses: actions/upload-artifact@v7
         if: steps.w5.outputs.running == 'true'
         continue-on-error: true
         with:
@@ -171,7 +190,7 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-      - name: Watch 6
+      - name: 執行中（10 小時之後）
         id: w6
         if: steps.w5.outputs.running == 'true'
         env:
@@ -189,15 +208,14 @@ jobs:
         if: always() && steps.start.outcome == 'success'
         run: |
           {
-            echo "## long-run $REPO@$REVISION $SCRIPT"
-            echo
             echo "結束碼：$(cat out/state/exit 2>/dev/null || echo 沒有，時間到被停掉)，$MACHINE，$(lscpu | sed -n 's/^Model name: *//p')"
             echo
             cat out/results/summary.md 2>/dev/null || echo "script 沒有寫 summary.md"
           } | tee -a "$GITHUB_STEP_SUMMARY"
           bash "$RUN" pack
 
-      - uses: actions/upload-artifact@v7
+      - name: 上傳結果
+        uses: actions/upload-artifact@v7
         if: always() && steps.start.outcome == 'success'
         with:
           name: results

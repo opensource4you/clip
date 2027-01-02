@@ -46,8 +46,10 @@ def render(out, now):
     part["preparing"] = [({"comet": "Comet", "default": "預設版本的 Spark 和 Iceberg"}.get(n, n), t) for n, t in part["preparing"]]
     minutes = lambda items: [(n, f"{(now - t) / 60:.0f} 分鐘") for n, t in sorted(items, key=lambda x: x[1])]
     title = f"跑完 {len(done)} / {total} 組，失敗 {len(failed)}"
-    if part["running"] or part["preparing"]:
+    if part["running"]:
         title += f"，正在跑 {len(part['running'])} 組"
+    elif part["preparing"]:
+        title += "，還在下載和編譯"
     text = (table("❌ 失敗", "花了", failed) + table("正在跑", "已經跑了", minutes(part["running"]))
             + table("正在下載和編譯", "已經做了", minutes(part["preparing"])))
     if part["waiting"]:
