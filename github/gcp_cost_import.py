@@ -18,6 +18,7 @@ ORGS = ("sgl-project", "cruise-control-for-kafka")   # 名稱裡有 - 的 org，
 WORKFLOWS = sorted((p.stem for p in (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows").glob("*.yml")), key=len, reverse=True)
 # 這天以前的 team 和 pr 標籤是事後補的，GCP 上沒有。之後下載的檔案包含這幾天時，還是用補好的那兩份
 RELABELED, RELABELED_THROUGH = "2026-12-relabeled-", "2026-12-29"
+NOT_TEAMS = {"long-run"}   # 貼錯的 team 標籤，不是真的組，跟沒貼的一起算在「其他」
 NOTE = "數字從 GCP 帳單報表手動匯入，不是每天自動更新。"
 
 def github(path):
@@ -66,7 +67,7 @@ def month(team, extra, links):
     for key in DETAIL:
         days = defaultdict(dict)
         for (day, x), v in extra[key].items():
-            if x and v > 0: days[x][day] = v
+            if x and v > 0 and not (key == "clip-runner" and x.startswith(tuple(t + "-" for t in NOT_TEAMS))): days[x][day] = v
         for x, cost in sorted(days.items()):
             t = next((t for t in teams if x.startswith(t + "-")), None) if key == "clip-runner" else which_team(x, cost, out)
             link = pr_link(x) if key == "pr" else None
@@ -94,7 +95,7 @@ def main():
         days = defaultdict(lambda: defaultdict(D))
         for (day, v), cost in rows.items():
             if key != "clip-runner" and day <= RELABELED_THROUGH and not name.startswith(RELABELED): continue
-            days[day][v] += cost
+            days[day]["" if key == "team" and v in NOT_TEAMS else v] += cost
         for day, vals in days.items():
             if day in data[key]: dup[key].add(day)
             data[key][day] = vals
@@ -107,7 +108,7 @@ def main():
         team = part("team", m); got = month(team, {k: part(k, m) for k in DETAIL}, links)
         rows += [{"day": d, "team": t, "item": i, "cost": round(float(v), 4), "promo": 0} for (d, t, i), v in sorted(got.items()) if abs(v) >= D("0.0001")]
         s = defaultdict(D)
-        for (_, t), v in team.items(): s[t or "未標示"] += v
+        for (_, t), v in team.items(): s[t or "其他"] += v
         print(m, "總額", round(float(sum(team.values())), 2), {k: round(float(v), 2) for k, v in s.items()})
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"through": max(data["team"]), "currency": "USD", "rows": rows, "note": NOTE, "links": links}, f, ensure_ascii=False)

@@ -22,7 +22,7 @@
 
 VM 和磁碟都要貼：
 
-- `team`：組名，例如 `sglang`。沒貼的會算在「未標示」。
+- `team`：組名，例如 `sglang`。沒貼的會算在「其他」。貼錯的值寫進 `gcp_cost_import.py` 的 `NOT_TEAMS`，也會算在「其他」。
 - `pr`：為了某個 PR 開的機器才貼，寫成 `org_repo_編號`，例如 `sgl-project_sglang_57179`。中間用 `_`，因為 org 和 repo 的名稱裡常有 `-`。沒貼的會算在那一組的「其他」。
 
 `clip-runner` 是 GARM 自動貼的。別組要把測試放進 clip 時，開自己的 scale set，貼自己的 `team`，名稱用 `組名-測試` 開頭，跟 workflow 的檔名一樣。例如 `sglang-e2e-gcp` 對應 `sglang-e2e.yml`，費用就會算到 sglang。

@@ -69,9 +69,9 @@ h2.sub{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}
   </section>
   <section class="panel"><h3>花在哪裡</h3><table><thead><tr><th>項目</th><th class="n">費用</th><th class="n">佔比</th></tr></thead><tbody id="items"></tbody></table></section>
   <ul class="notes">
-    <li>「未標示」是沒有 team 標籤、看不出屬於哪一組的花費，多半是管理 runner 的主機、磁碟和網路。</li>
+    <li>「其他」這一組是看不出屬於哪一組的花費，多半是管理 runner 的主機、磁碟和網路。</li>
     <li>2026 年 12/10 到 12/16 和 12/26 的機器還沒貼標籤，是照當時的實驗紀錄補上組別的。</li>
-    <li>「其他」是那一組沒有貼 pr 標籤，也不是 clip 跑測試的花費。</li>
+    <li>各組底下的「其他」是那一組沒有貼 pr 標籤，也不是 clip 跑測試的花費。</li>
     <li>最近兩天的帳單還沒到齊，數字會再增加。</li>
     <li>日期以美國太平洋時間換日，跟 Google 的帳單報表一致。</li>
   </ul>
@@ -85,7 +85,7 @@ h2.sub{font-size:14px;font-weight:600;color:var(--muted);margin:0 0 10px}
   var LINKS={};                      // pr 和 clip 測試的連結，gcp_cost_import.py 算好的
   var $=function(i){return document.getElementById(i);};
   function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-  function teamName(t){return t===NONE?'未標示':t===TAX?'稅金和調整':t===REST?'其他組':t;}
+  function teamName(t){return t===NONE?'其他':t===TAX?'稅金和調整':t===REST?'其餘各組':t;}
   function itemName(i){
     if(i==='other') return '其他';
     if(LINKS[i]) return LINKS[i].text;
