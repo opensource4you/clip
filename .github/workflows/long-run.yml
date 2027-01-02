@@ -74,16 +74,10 @@ jobs:
             echo
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      # 保險：GARM 沒把機器刪掉時，開機滿 12 小時自己關機。開機時就排好了 (garm/gcp-poweroff.sh)，
-      # 先印出來，再排一次一樣的時間，那邊沒排到也有
-      - name: Power off after 12 hours
-        if: ${{ !startsWith(inputs.machine, 'github-') }}
-        run: |
-          sudo shutdown --show || true
-          sudo shutdown -P "+$(awk '{ printf "%d", 720 - $1 / 60 }' /proc/uptime)"
-
       - name: Install tools
         run: |
+          # GCP 的機器開機時就排好 12 小時後關機 (garm/gcp-poweroff.sh)，印出來確認有排到
+          [[ "$MACHINE" == github-* ]] || sudo shutdown --show || echo "::warning::這台機器沒有排自動關機"
           sudo apt-get -o DPkg::Lock::Timeout=300 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -q git jq zip unzip
 
