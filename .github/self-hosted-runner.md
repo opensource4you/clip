@@ -187,7 +187,12 @@ kafka-e2e 可以用先放好舊版 Kafka 和快取的 image，準備會快很多
 所以差距不全是機器造成的。同一組測試在 64 核大約快 1.5 倍（N2 的 2 核共用 1 顆實體核心，32 核全部用滿時每組會變慢）。
 33 組時最久的一組是 iceberg-extensions（在 64 核約 70 分鐘），其他組都要等它。改成用 Iceberg 的 `testParallelism` 開兩個 JVM 同時跑之後是 41 分鐘，
 現在最久的是 comet-expressions 和 sql_core，大約 50 分鐘，所以只跑這 38 組時再加核心也不會快多少。
-用自己的映像檔時，準備的 8 分鐘大多在重新編譯 Spark 的 sql/core 和 sql/hive 測試：它們用到 Comet，Comet 重新打包就要重編。
+上面的時間都還包含一段多餘的編譯，之後改掉了，還沒有在 GCP 上量過：
+
+- Spark 4.1 和 4.2 用的 sbt 有 [bug](https://github.com/sbt/zinc/issues/1794)，Comet 重新打包後會把 sql/core 的測試全部重編。
+  現在換成修好的 sbt 1.13.2，在免費機器上準備 Spark 4.1 從 5 分鐘變 2 分鐘（映像檔要用新的 sbt 重做過才有效）。
+- 每組 Spark SQL 在自己的路徑開始，sbt 會從頭編譯整個 Spark，在 128 核上每組要 10 到 13 分鐘。
+  現在每組都在準備時的路徑看到自己那份原始碼，不用再編譯。
 
 ### 映像檔
 

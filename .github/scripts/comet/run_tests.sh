@@ -242,6 +242,14 @@ if [ "$(grep -c 'noformat=true .{CLIP_REPO' "$prepare_sh")" -ne 2 ]; then
     echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
     exit 1
 fi
+# Spark 4.1 和 4.2 用的 sbt (1.10 到 1.13.1) 在 Comet 的 jar 換掉後，會把 sql/core 的測試全部重編，多花七分多鐘：
+# https://github.com/sbt/zinc/issues/1794。換成修好的版本，Spark 自己升級後這段就不會做事
+# shellcheck disable=SC2016  # 寫進複製的那份，執行時才展開
+sed -i '/^ *apply_diff "$dest" "$REPO\/dev\/diffs\/$FULL.diff"$/a\    sed -i -E "s/^sbt\\.version=1\\.(1[0-2]\\..*|13\\.[01])$/sbt.version=1.13.2/" "$dest/project/build.properties"' "$prepare_sh"
+if ! grep -q 'sbt.version=1.13.2' "$prepare_sh"; then
+    echo "::error::這個分支的 dev/local-ci.sh 跟預期的不一樣，要更新 clip 的 .github/scripts/comet/run_tests.sh"
+    exit 1
+fi
 export CLIP_M2="$work/m2" CLIP_SCRIPTS="$here"
 
 # 第一次要把依賴全部下載，偶爾會被 Maven Central 擋或斷線。只有下載失敗才重試，編譯失敗不重試
@@ -303,14 +311,15 @@ if [ "$parallel" -gt 1 ]; then
 fi
 # Gradle 的 daemon 會留給下一組用，但它還在上一組的 /tmp 和 CPU 裡，所以每組自己開一個，跑完就關
 [ "$parallel" -le 1 ] || export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
-# limited <組> <指令>...: 卡住的測試不要讓整台機器一直等它，超過時間就停掉
+# limited <組> <指令>...: 卡住的測試不要讓整台機器一直等它，超過時間就停掉。
+# 有 CLIP_TREE 時，這一組在 CLIP_TREE_AT 看到的是它自己那份原始碼
 limited() {
     local tmp="$work/tmp/$1"; shift
     if [ -z "$private_tmp" ]; then timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" "$@"; return; fi
     rm -rf "$tmp"; mkdir -p "$tmp"; chmod 1777 "$tmp"
     # shellcheck disable=SC2016  # 換好 /tmp 才展開
     timeout -k 60 "${COMET_CI_TIMEOUT:-0}m" unshare -m \
-        bash -c 'mount --bind "$0" /tmp && exec setpriv --bounding-set=-sys_admin -- "$@"' "$tmp" "$@"
+        bash -c '{ [ -z "${CLIP_TREE:-}" ] || mount --bind "$CLIP_TREE" "$CLIP_TREE_AT"; } && mount --bind "$0" /tmp && exec setpriv --bounding-set=-sys_admin -- "$@"' "$tmp" "$@"
 }
 
 # 官方 pr_build_linux.yml 裡的 job
@@ -376,7 +385,7 @@ run_own_group() {
 # 檢查、PyArrow 和 TPC 會在原始碼裡留下東西，其他 Spark 版本的 Comet 在別的地方，所以都用自己的一份
 run_group() {
     local g=$1 name=$1 what target home="$work/base" temp="" start=$SECONDS result tree marker attempt code
-    local base=${base_of[$1]:-$1} v=${version_of[$1]:-} src local_ci=(bash "$comet/dev/local-ci.sh")
+    local base=${base_of[$1]:-$1} v=${version_of[$1]:-} src local_ci=(bash "$comet/dev/local-ci.sh") CLIP_TREE="" CLIP_TREE_AT=""
     if [ -n "${kind[$g]:-}" ]; then what=own
     elif [[ "$base" == iceberg-* ]]; then what=iceberg target=${base#iceberg-}
     else what=spark target=$base name=spark-sql-$g; fi
@@ -396,8 +405,10 @@ run_group() {
         fi
         # 最久的一組，用 Iceberg 自己的選項開兩個 JVM 同時跑，不然其他組都跑完了還要等它
         [ "$base" != iceberg-extensions ] || echo systemProp.testParallelism=2 >> "$home/$src/gradle.properties"
+        # 路徑跟準備時不一樣，sbt 會把整個 Spark 重新編譯一次，所以讓這一組在原本的路徑看到自己那份
+        if [ -n "$private_tmp" ]; then export CLIP_TREE="$temp/$src" CLIP_TREE_AT="$work/base/$src"; home="$work/base"; fi
     fi
-    [ $what = own ] || tree="$home/$src"
+    [ $what = own ] || tree="${temp:-$home}/$src"
     marker=$(mktemp)
     mkdir -p "$out/reports/$name"
     # 有些依賴到這裡才下載 (Iceberg 全部都是)。還沒跑到測試就因為下載失敗停掉的話，重來
