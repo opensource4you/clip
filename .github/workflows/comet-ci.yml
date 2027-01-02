@@ -21,13 +21,21 @@ jobs:
           path: a
       - run: |
           f=$(find a -name reports.tgz | head -1); mkdir r; tar -xzf "$f" -C r
-          python3 -I - <<'P'
-          import glob,os,re
+          python3 -I - a r <<'P'
+          import glob,os,re,sys,collections,datetime
+          u=glob.glob('a/**/usage.tsv',recursive=True)[0]
+          b=collections.OrderedDict()
+          for l in open(u):
+              p=l.rstrip().split('\t')
+              b.setdefault(int(p[0])//300*300,[]).append([int(x) for x in p[2:]])
+          for t,v in b.items():
+              n=len(v); print('ZZU',datetime.datetime.utcfromtimestamp(t).strftime('%H:%M'),*[round(sum(x[i] for x in v)/n) for i in range(5)])
           for g in sorted(glob.glob('r/reports/spark-sql-sql_*')):
-              for x in sorted(glob.glob(g+'/TEST-*.xml')):
-                  h=open(x,errors='replace').read(4000000)
-                  m=re.search(r'<testsuite [^>]*>',h)
+              ts=[];tot=0
+              for x in glob.glob(g+'/TEST-*.xml'):
+                  m=re.search(r'<testsuite [^>]*>',open(x,errors='replace').read(4000000))
                   if not m: continue
                   a=dict(re.findall(r'(\w+)="([^"]*)"',m[0]))
-                  if int(a.get('tests','0')): print('ZZ',os.path.basename(g)[10:],a.get('name'),a.get('tests'),a.get('skipped'),round(float(a.get('time','0').replace(',',''))))
+                  if 'timestamp' in a: ts.append((a['timestamp'],float(a.get('time','0').replace(',','')))); tot+=ts[-1][1]
+              ts.sort(); print('ZZT',os.path.basename(g)[10:],len(ts),ts[0][0],ts[-1],round(tot/60))
           P
