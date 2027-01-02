@@ -33,6 +33,34 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 配額是 N2D 200 核、C2D 100 核、N2 200 核、C2 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核、C2 用 90 核，不會互相搶。
 Comet 刻意用 N2，跟 Kafka 分開算配額。
 
+### 自動關機
+
+正常情況 job 一結束 GARM 就刪機器。保險是每台 GCP 機器開機就排好自動關機，job 沒開始的也算：
+
+| scale set | 開機後多久關機 | workflow 最多跑 |
+|-----------|----------------|-----------------|
+| `comet-ci-gcp`、`comet-ci-128-gcp` | 5 小時 | 4 小時 |
+| `kafka-junit-gcp` | 11 小時 | 10 小時 |
+| `kafka-long-run-gcp` | 12 小時 | 11 小時 50 分 |
+| `kafka-e2e-gcp`、`kafka-e2e-c2d-highcpu-32-gcp` | 25 小時 | 24 小時 |
+
+時間寫在 [`garm/gcp-poweroff.sh`](../garm/gcp-poweroff.sh)。加新的 scale set 或改 `timeout-minutes` 時，改好推上來再跑一次，只影響之後新開的機器：
+
+```bash
+gcloud compute ssh garm --tunnel-through-iap --project opensourceforyou --zone asia-east1-b --command '
+curl -fsSL https://raw.githubusercontent.com/opensource4you/clip/main/garm/gcp-poweroff.sh | bash'
+```
+
+關機後資料還在不在，看 GARM：
+
+- GARM 正常：它發現 job 斷了就會刪掉機器和磁碟，救不回來。要留的東西請在跑的時候就存出來（long-run 會自己上傳中間結果）。
+- GARM 壞了：機器停著，磁碟還在。**先做 snapshot 再修 GARM**，因為它一恢復就會把機器刪掉：
+
+```bash
+gcloud compute snapshots create rescue-<機器名稱> --project opensourceforyou \
+  --source-disk <機器名稱> --source-disk-zone asia-east1-b --labels team=<組名>,purpose=rescue
+```
+
 Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 
 | workflow    | `machine` | `runs-on` | 什麼時候選 |
@@ -64,7 +92,7 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 3. 先選 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 `gcp-30c-120g` 正式跑。
 4. 跑到一半的進度在 check run「long-run #編號」，每 5 分鐘更新一次。要查別的，在同一個 repo 推 `clip-ask` 分支。
 
-script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機。
+script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機（見[自動關機](#自動關機)）。
 `gcp-30c-120g` 是專用的，C2 沒有其他 workflow 在用，跑滿 12 小時估計約 US$22。C2 只有一種 CPU，不同次的效能數字才好比較。
 repo 要是公開的，log 和結果任何人都看得到，不能公開的東西不要在這裡跑。
 
