@@ -20,22 +20,9 @@ jobs:
           github-token: ${{ github.token }}
           path: a
       - run: |
-          f=$(find a -name reports.tgz | head -1); mkdir r; tar -xzf "$f" -C r
-          python3 -I - a r <<'P'
-          import glob,os,re,sys,collections,datetime
-          u=glob.glob('a/**/usage.tsv',recursive=True)[0]
-          b=collections.OrderedDict()
-          for l in open(u):
-              p=l.rstrip().split('\t')
-              b.setdefault(int(p[0])//300*300,[]).append([int(x) for x in p[2:]])
-          for t,v in b.items():
-              n=len(v); print('ZZU',datetime.datetime.utcfromtimestamp(t).strftime('%H:%M'),*[round(sum(x[i] for x in v)/n) for i in range(5)])
-          for g in sorted(glob.glob('r/reports/spark-sql-sql_*')):
-              ts=[];tot=0
-              for x in glob.glob(g+'/TEST-*.xml'):
-                  m=re.search(r'<testsuite [^>]*>',open(x,errors='replace').read(4000000))
-                  if not m: continue
-                  a=dict(re.findall(r'(\w+)="([^"]*)"',m[0]))
-                  if 'timestamp' in a: ts.append((a['timestamp'],float(a.get('time','0').replace(',','')))); tot+=ts[-1][1]
-              ts.sort(); print('ZZT',os.path.basename(g)[10:],len(ts),ts[0][0],ts[-1],round(tot/60))
-          P
+          find a -maxdepth 3 | head -5
+          cd "$(dirname "$(find a -name status.tsv | head -1)")/logs"
+          for f in spark-sql-sql_core-3-spark4.0 spark-sql-sql_core-1 spark-sql-sql_core-1-spark3.5 spark-sql-sql_hive-1 comet-exec; do
+            echo "ZZ== $f $(wc -l < $f.log)"
+            sed 's/\x1b\[[0-9;]*m//g' $f.log | grep -nE 'ompiling|Total time|welcome|Discovery|Run starting|oading|set current|esolv|pdating|took|started|Done updating|^\[local-ci\]|Suite:$|Building|BUILD|Total time' | head -45 | cut -c1-190 | sed 's/^/ZZ /'
+          done
