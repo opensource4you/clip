@@ -24,14 +24,25 @@ GARM 的安裝和設定見 [`garm/README.md`](../garm/README.md)。
 | workflow    | `runs-on` | VM 規格 | 同時最多 |
 |-------------|-----------|---------|----------|
 | kafka-junit | `kafka-junit-gcp` | `n2d-standard-32`，32 核 / 128 GB | 1 |
-| kafka-e2e   | `kafka-e2e-c2d-highcpu-32-gcp` | `c2d-highcpu-32`，32 核 / 64 GB | 2 |
+| kafka-e2e   | `kafka-e2e-32-gcp` | `n2d-standard-32`，32 核 / 128 GB | 2 |
 | kafka-e2e   | `kafka-e2e-gcp`   | `n2d-standard-128`，128 核 / 512 GB | 1 |
 | comet-ci    | `comet-ci-gcp`    | `n2-standard-64`（Intel），64 核 / 256 GB | 1 |
 | comet-ci    | `comet-ci-128-gcp` | `n2-standard-128`（Intel），128 核 / 512 GB | 1 |
 | long-run    | `kafka-long-run-gcp` | `c2-standard-30`（Intel），30 核 / 120 GB | 3 |
+| long-run    | `kafka-long-run-c2d-gcp` | `c2d-standard-32`（AMD），32 核 / 128 GB | 3 |
 
-配額是 N2D 200 核、C2D 100 核、N2 200 核、C2 100 核。全部開滿時 N2D 用 160 核、C2D 用 64 核、N2 用 192 核、C2 用 90 核，不會互相搶。
-Comet 刻意用 N2，跟 Kafka 分開算配額。
+配額各自分開算，不會互相搶：
+
+| 機型 | 配額 | 誰在用 | 全部開滿 |
+|------|------|--------|----------|
+| N2D | 200 核 | kafka-junit 和 kafka-e2e 共用 | 224 核，超過的那台排隊 |
+| C2  | 100 核 | long-run | 90 核 |
+| C2D | 100 核 | long-run，還有做 comet-ci 映像檔的那台（16 核） | 96 核，這時做不了映像檔 |
+| N2  | 200 核 | comet-ci | 192 核 |
+
+N2D 刻意讓 junit 和 e2e 共用，滿了就排隊。超過配額時 GCP 會拒絕開機器，GARM 每 20 秒左右再試一次，job 一直在 GitHub 排隊，不會失敗
+（照 GARM v0.2.2 的程式碼，還沒有實際遇過）。誰先排不算數，空出來的核心夠誰用就給誰，
+所以 128 核那台要等其他三台 32 核的至少有一台空著才開得起來。
 
 ### 自動關機
 
@@ -41,8 +52,8 @@ Comet 刻意用 N2，跟 Kafka 分開算配額。
 |-----------|----------------|-----------------|
 | `comet-ci-gcp`、`comet-ci-128-gcp` | 5 小時 | 4 小時 |
 | `kafka-junit-gcp` | 11 小時 | 10 小時 |
-| `kafka-long-run-gcp` | 12 小時 | 11 小時 50 分 |
-| `kafka-e2e-gcp`、`kafka-e2e-c2d-highcpu-32-gcp` | 25 小時 | 24 小時 |
+| `kafka-long-run-gcp`、`kafka-long-run-c2d-gcp` | 12 小時 | 11 小時 50 分 |
+| `kafka-e2e-gcp`、`kafka-e2e-32-gcp` | 25 小時 | 24 小時 |
 
 時間寫在 [`garm/gcp-poweroff.sh`](../garm/gcp-poweroff.sh)。加新的 scale set 或改 `timeout-minutes` 時，改好推上來再跑一次，只影響之後新開的機器：
 
@@ -69,11 +80,13 @@ Kafka 的兩個 workflow 都用 `machine` 選機器，名字就是規格：
 | kafka-junit | `gcp-32c-128g` | `kafka-junit-gcp` | OpenStack 要排隊時 |
 | kafka-e2e   | `openstack-16c-32g` | `kafka-e2e-small` | 跑一兩個測試 |
 | kafka-e2e   | `openstack-32c-64g`（預設） | `kafka-e2e` | 全套也能跑 |
-| kafka-e2e   | `gcp-32c-64g` | `kafka-e2e-c2d-highcpu-32-gcp` | 要在同一種機器上比較效能 |
+| kafka-e2e   | `gcp-32c-128g` | `kafka-e2e-32-gcp` | OpenStack 要排隊時 |
 | kafka-e2e   | `gcp-128c-512g` | `kafka-e2e-gcp` | 要快點跑完全套。只有一台而且比較貴，平常不要選 |
 
 kafka-e2e 的容器儲存要不要放 tmpfs 不用選，VM 開好後看實際的記憶體決定（至少 128 GB，而且每核至少 3 GB），
-目前只有 `gcp-128c-512g` 符合，其他三種都寫在磁碟上。
+目前只有 `gcp-128c-512g` 符合，其他三種都寫在磁碟上（`gcp-32c-128g` 系統看到的是 125 GB）。
+
+kafka-e2e 的機器都不適合比較效能：N2D 有兩代 CPU（Rome 和 Milan），每次可能開到不一樣的。要比較就用 [long-run](#long-run)。
 
 comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，什麼時候選見下面的 [comet-ci](#comet-ci)。
 
@@ -89,15 +102,22 @@ comet-ci 也用 `machine` 選：`gcp-64c-256g`（預設）或 `gcp-128c-512g`，
 1. 把 script 放進 repo 的一個分支。編譯、安裝 JDK、參數都寫在裡面，結果寫到 `$RESULTS_DIR`，
    可以照 [`example.sh`](scripts/long-run/example.sh) 寫，細節在 [`run.sh`](scripts/long-run/run.sh) 的開頭。
 2. 按 Run workflow，在「說明」寫這次在測什麼（必填，會變成標題，也是公開的）。repo、版本和 script 寫在結果頁最上面。
-3. 先用預設的 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 `gcp-30c-120g` 正式跑。
+3. 先用預設的 `github-4c-16g`（GitHub 的免費機器）試 script 會不會動，再選 GCP 的機器正式跑。
 4. 跑到一半的進度在 check run「long-run #編號」，每 5 分鐘更新一次。要查別的，在同一個 repo 推 `clip-ask` 分支。
 
 script 跑完就刪機器。最多跑 11 小時，時間到會被停掉，機器最晚 12 小時內關機（見[自動關機](#自動關機)）。
-`gcp-30c-120g` 是專用的，C2 沒有其他 workflow 在用，跑滿 12 小時估計約 US$22。C2 只有一種 CPU，不同次的效能數字才好比較。
+GCP 有兩種機器可以選，都是 long-run 專用，各最多三台，一種排隊時可以選另一種：
+
+| `machine` | CPU | 規格 | 跑滿 12 小時估計 |
+|-----------|-----|------|------------------|
+| `gcp-30c-120g` | Intel（C2） | 30 核 / 120 GB | 約 US$22 |
+| `gcp-32c-128g` | AMD（C2D） | 32 核 / 128 GB | 約 US$20 |
+
+每種都只有一代 CPU，同一種機器不同次的效能數字才好比較。**同一組比較要選同一種機器**，兩種之間的數字不能比。
 repo 要是公開的，log 和結果任何人都看得到，不能公開的東西不要在這裡跑。
 
 每組有自己的 scale set 和 `team` 標籤，GCP 帳單才分得開。workflow 看 repo 名稱決定送到哪一組。
-C2 總共 100 核，所以各組加起來最多三台。要加新的專案：在 GARM 建 `<組名>-long-run-gcp`，再改 `long-run.yml` 的 `runs-on` 和 Validate inputs。
+C2 和 C2D 各 100 核，所以各組加起來每種最多三台。要加新的專案：在 GARM 建 `<組名>-long-run-gcp`（C2D 的是 `<組名>-long-run-c2d-gcp`），再改 `long-run.yml` 的 `runs-on` 和 Validate inputs。
 
 ## 安全設定（clip 是 public repo，務必先做）
 

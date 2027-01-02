@@ -25,12 +25,13 @@ on:
       script:
         description: 要跑的 bash script，填 repo 裡的路徑；參數直接寫在裡面
         required: true
-      # gcp-30c-120g 是專用的機器，不跟其他 workflow 共用配額，最多 3 台，規格和費用見 .github/self-hosted-runner.md
+      # 兩種 gcp 都是 long-run 專用，不跟其他 workflow 共用配額，各最多 3 台，規格和費用見 .github/self-hosted-runner.md
+      #   gcp-30c-120g 是 Intel (C2)，gcp-32c-128g 是 AMD (C2D)，同一組比較要選同一種
       # github-4c-16g 是 GitHub 的免費機器，用來先試 script 會不會動，最多 5 小時，效能數字沒有參考價值
       machine:
-        description: 機器：免費的 github 只用來先試 script，最多 5 小時，數字不能當效能結果；正式跑選 gcp-30c-120g
+        description: 機器：免費的 github 只用來先試 script，最多 5 小時，數字不能當效能結果；正式跑選 gcp，30c 是 Intel，32c 是 AMD，同一組比較要選同一種
         type: choice
-        options: [github-4c-16g, gcp-30c-120g]
+        options: [github-4c-16g, gcp-30c-120g, gcp-32c-128g]
         default: github-4c-16g
 
 permissions:
@@ -43,8 +44,10 @@ jobs:
     # 加新的專案要三個地方：GARM 的 scale set、這裡、Validate inputs。
     # 不在清單上的會落到 GitHub 的機器，在 Validate inputs 被擋掉，不會開 GCP 的機器
     runs-on: >-
-      ${{ inputs.machine == 'gcp-30c-120g' && (
-        endsWith(inputs.repo, '/kafka') && 'kafka-long-run-gcp') || 'ubuntu-24.04' }}
+      ${{ endsWith(inputs.repo, '/kafka') && fromJSON('{
+        "gcp-30c-120g": "kafka-long-run-gcp",
+        "gcp-32c-128g": "kafka-long-run-c2d-gcp"
+      }')[inputs.machine] || 'ubuntu-24.04' }}
     # script 最多 11 小時，剩下的是準備、收尾和上傳。機器要在 12 小時內消失
     timeout-minutes: 710
     env:

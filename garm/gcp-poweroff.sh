@@ -11,10 +11,11 @@ set -euo pipefail
 limits='{
   "kafka-junit-gcp": 660,
   "kafka-e2e-gcp": 1500,
-  "kafka-e2e-c2d-highcpu-32-gcp": 1500,
+  "kafka-e2e-32-gcp": 1500,
   "comet-ci-gcp": 300,
   "comet-ci-128-gcp": 300,
-  "kafka-long-run-gcp": 720
+  "kafka-long-run-gcp": 720,
+  "kafka-long-run-c2d-gcp": 720
 }'
 
 LIMITS=$limits python3 - <<'PY'

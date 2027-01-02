@@ -47,12 +47,12 @@ on:
       # 名字是 <在哪裡>-<核數>-<記憶體>，對應的 scale set 寫在 e2e job 的 runs-on，同時最多幾台見 .github/self-hosted-runner.md
       #   openstack-16c-32g：跑一兩個測試
       #   openstack-32c-64g：全套也能跑
-      #   gcp-32c-64g：固定機型 (c2d-highcpu-32)，要在同一種機器上比較效能時用
+      #   gcp-32c-128g：OpenStack 要排隊時用。N2D 有兩代 CPU，不適合比較效能，要比較用 long-run
       #   gcp-128c-512g：要快點跑完全套時用，只有一台而且比較貴，平常不要選
       machine:
         description: 機器
         type: choice
-        options: [openstack-16c-32g, openstack-32c-64g, gcp-32c-64g, gcp-128c-512g]
+        options: [openstack-16c-32g, openstack-32c-64g, gcp-32c-128g, gcp-128c-512g]
         default: openstack-32c-64g
 
 permissions:
@@ -65,7 +65,7 @@ jobs:
       ${{ fromJSON('{
         "openstack-16c-32g": "kafka-e2e-small",
         "openstack-32c-64g": "kafka-e2e",
-        "gcp-32c-64g": "kafka-e2e-c2d-highcpu-32-gcp",
+        "gcp-32c-128g": "kafka-e2e-32-gcp",
         "gcp-128c-512g": "kafka-e2e-gcp"
       }')[inputs.machine] }}
     # 壓力測試 (repeat) 最多 6 小時，不小心整套重複跑也不會把 VM 佔好幾天；一般跑法照舊 24 小時

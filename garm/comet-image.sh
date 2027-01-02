@@ -18,7 +18,7 @@ suite=${SUITE:-full}
 clip=${CLIP_REPO:-https://github.com/opensource4you/clip} ref=${CLIP_REF:-main}
 
 start() {
-    # C2D：不佔 comet-ci runner 用的 N2 額度。highmem：好幾個版本同時編譯，64 GB 可能不夠。
+    # C2D：不佔 comet-ci runner 用的 N2 額度。long-run 也用 C2D，三台 gcp-32c-128g 同時在跑時額度不夠，等一台跑完再做。highmem：好幾個版本同時編譯，64 GB 可能不夠。
     # 準備失敗時機器不會關機，3 小時後自動刪掉，所以看到它關機就是成功
     local boot
     # shellcheck disable=SC2016  # 在那台機器上才展開
