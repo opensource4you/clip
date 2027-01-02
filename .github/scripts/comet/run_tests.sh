@@ -301,6 +301,8 @@ if [ "$parallel" -gt 1 ]; then
     if unshare -m bash -c 'mount --bind "$0" /tmp && setpriv --bounding-set=-sys_admin true' "$out" 2> /dev/null; then private_tmp=1
     else echo "不能讓每組有自己的 /tmp，同時跑的組可能互相影響"; fi
 fi
+# Gradle 的 daemon 會留給下一組用，但它還在上一組的 /tmp 和 CPU 裡，所以每組自己開一個，跑完就關
+[ "$parallel" -le 1 ] || export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
 # limited <組> <指令>...: 卡住的測試不要讓整台機器一直等它，超過時間就停掉
 limited() {
     local tmp="$work/tmp/$1"; shift
